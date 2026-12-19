@@ -8,7 +8,7 @@ import time
 import urllib.request
 from datetime import UTC, datetime
 
-from . import wiki
+from . import ask, wiki
 from .fetch import fetch
 from .llm import BudgetExhausted
 from .security import BrainError, is_owner
@@ -103,6 +103,16 @@ class Service:
         removals = {}
         cleaned = self.store.clean(text, redactions=removals)
         redacted = bool(removals) or data.get("redacted", False)
+        question = re.match(r"(?is)^(?:ask:|/b\s+ask(?:\s+|$))(.*)$", cleaned)
+        if data.get("kind", "text") == "text" and question:
+            with self.store.lock:
+                job_id = self.store.enqueue_ask(message_id, question[1].strip())
+                if redacted:
+                    self.store.delivery(
+                        f"redacted:{message_id}",
+                        "Đã loại secret khỏi câu hỏi. Hãy rotate credential vừa gửi.",
+                    )
+            return {"accepted": True, "job_id": job_id}
         if cleaned.startswith("/b"):
             with self.store.lock:
                 if cleaned == "/b status":
@@ -116,7 +126,7 @@ class Service:
                     self.store.undo(cleaned[8:].strip())
                     response = "Đã hoàn tác trang wiki."
                 else:
-                    response = "Stage 1 hỗ trợ URL, note:, learned:, voice, /b status và /b undo <slug>."
+                    response = "Brain hỗ trợ URL, note:, learned:, voice, ask:, /b ask <câu hỏi>, /b status và /b undo <slug>."
                 self.store.delivery(f"command:{message_id}", response)
             return {"accepted": True}
         if data.get("voice_error"):
@@ -164,12 +174,16 @@ class Service:
                     "UPDATE jobs SET status='running',attempts=attempts+1 WHERE id=?",
                     (job["id"],),
                 )
-                source_id = json.loads(job["payload_json"])["source_id"]
+                payload = json.loads(job["payload_json"])
+                source_id = payload.get("source_id")
             else:
                 source_id = None
         if job:
             try:
-                self.process(job, source_id)
+                if job["kind"] == "ask":
+                    ask.process(self.store, self.llm, job)
+                else:
+                    self.process(job, source_id)
                 with self.store.lock:
                     self.store.db.execute(
                         "UPDATE jobs SET status='done',updated_at=? WHERE id=?",
@@ -205,8 +219,12 @@ class Service:
                         ),
                     )
                     self.store.delivery(
-                        f"result:{source_id}",
-                        f"Đã lưu source {source_id}, chưa xử lý được ({code}). Không tạo nội dung wiki giả.",
+                        f"ask:{payload['message_id']}"
+                        if job["kind"] == "ask"
+                        else f"result:{source_id}",
+                        f"Chưa thể trả lời từ brain ({code}). Hãy thử lại bằng tin nhắn mới."
+                        if job["kind"] == "ask"
+                        else f"Đã lưu source {source_id}, chưa xử lý được ({code}). Không tạo nội dung wiki giả.",
                     )
             except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
                 with self.store.transaction() as db:
@@ -219,8 +237,12 @@ class Service:
                         (source_id,),
                     )
                     self.store.delivery(
-                        f"result:{source_id}",
-                        "Đã lưu capture; xử lý thất bại. Gửi /b status để kiểm tra.",
+                        f"ask:{payload['message_id']}"
+                        if job["kind"] == "ask"
+                        else f"result:{source_id}",
+                        "Chưa thể trả lời từ brain. Hãy thử lại bằng tin nhắn mới."
+                        if job["kind"] == "ask"
+                        else "Đã lưu capture; xử lý thất bại. Gửi /b status để kiểm tra.",
                     )
         self.flush()
         return job is not None
