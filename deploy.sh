@@ -133,6 +133,9 @@ ensure_env() {
   [ -z "$(env_val HERMES_DASHBOARD_PASSWORD)" ] && set_env_var HERMES_DASHBOARD_PASSWORD "$(rand_hex)"
   [ -z "$(env_val HERMES_API_SERVER_KEY)" ]     && set_env_var HERMES_API_SERVER_KEY "$(rand_hex)"
   [ -z "$(env_val COHUB_API_TOKEN)" ]           && set_env_var COHUB_API_TOKEN "$(rand_hex)"
+  if [ "$PLATFORM" = hermes ] && [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ]; then
+    [ -n "$(env_val GROWTH_BRAIN_INTERNAL_TOKEN)" ] || set_env_var GROWTH_BRAIN_INTERNAL_TOKEN "$(rand_hex)"
+  fi
 
   [ "$PLATFORM" = multica ] || [ -n "$(env_val OPENROUTER_API_KEY)" ] \
     || die "OPENROUTER_API_KEY is empty — edit .env and re-run."
@@ -205,8 +208,31 @@ seed_config() {
       python3 scripts/hermes_team.py seed --templates config/hermes --home data/hermes
       set_env_var HERMES_UID "$(id -u)"
       set_env_var HERMES_GID "$(id -g)"
+      seed_brain
       ;;
   esac
+}
+
+seed_brain() {
+  [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ] || return 0
+  mkdir -p data/brain data/hermes/plugins/growth-brain
+  chmod 700 data/brain
+  cp apps/brain/__init__.py apps/brain/plugin.yaml data/hermes/plugins/growth-brain/
+  cp -R apps/brain/brain data/hermes/plugins/growth-brain/
+  [ -f data/brain/redaction.yaml ] || cp config/brain/redaction.yaml data/brain/redaction.yaml
+  cp data/brain/redaction.yaml data/hermes/plugins/growth-brain/brain/redaction.yaml
+}
+
+sync_brain_plugin() {
+  [ "$PLATFORM" = hermes ] || return 0
+  if [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ]; then
+    dc run --rm --no-deps --user "$(id -u):$(id -g)" hermes plugins enable growth-brain \
+      || warn "Brain plugin could not be enabled; check Hermes hook compatibility."
+  elif [ -d data/hermes/plugins/growth-brain ]; then
+    dc run --rm --no-deps --user "$(id -u):$(id -g)" hermes plugins disable growth-brain \
+      || warn "Brain plugin disable failed; its environment flag still disables it."
+    dc stop brain
+  fi
 }
 
 # The gateway reads provider keys (OPENROUTER/GOOGLE) from the compose process
@@ -315,7 +341,11 @@ sync_openclaw_users() {
 dc() {
   case "$PLATFORM" in
     multica) docker compose -f docker-compose.multica.yml --profile "$PLATFORM" "$@" ;;
-    hermes) docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile "$PLATFORM" "$@" ;;
+    hermes)
+      local brain_profile=()
+      [ "$(env_val GROWTH_BRAIN_ENABLED)" != true ] || brain_profile=(--profile brain)
+      docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile "$PLATFORM" "${brain_profile[@]}" "$@"
+      ;;
     *) docker compose --profile "$PLATFORM" "$@" ;;
   esac
 }
@@ -450,6 +480,8 @@ case "$ACTION" in
       dc up -d
     elif [ "$PLATFORM" = hermes ]; then
       dc pull "$PLATFORM"
+      # Persist selection before the gateway loads plugins on its first start.
+      sync_brain_plugin
       dc up -d --build
     else
       dc pull "$PLATFORM"
@@ -625,11 +657,18 @@ PY
     f="backups/${PLATFORM}-$(date +%Y%m%d-%H%M%S).tar.gz"
     paths=("data/$PLATFORM")
     [ "$PLATFORM" = hermes ] && [ -d data/cohub ] && paths+=("data/cohub")
+    if [ "$PLATFORM" = hermes ] && [ -d data/brain ]; then
+      paths+=("data/brain")
+      if [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ] && is_running; then
+        dc exec -T brain brain snapshot || die "Brain snapshot failed; backup aborted."
+      fi
+    fi
     say "Backing up ${paths[*]} → $f"
     # Exit 1 = "file changed as we read it" — expected while the gateway is
     # live (SQLite WAL churn); the archive is still usable. Exit ≥2 is fatal.
     rc=0
-    tar czf "$f" --warning=no-file-changed "${paths[@]}" || rc=$?
+    (umask 077; tar czf "$f" --warning=no-file-changed "${paths[@]}") || rc=$?
+    chmod 600 "$f"
     [ "$rc" -le 1 ] || die "Backup failed (tar exit $rc)"
     say "Backup written: $f"
     ;;

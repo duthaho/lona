@@ -47,7 +47,10 @@ env_val() { grep -E "^$1=" .env 2>/dev/null | head -1 | cut -d= -f2- || true; }
 short() { local s="${1#sha256:}"; printf '%s' "${s:0:12}"; }
 
 dc() {
-  if [ "$PLATFORM" = hermes ]; then docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile "$PLATFORM" "$@";
+  if [ "$PLATFORM" = hermes ]; then
+    local brain_profile=()
+    [ "$(env_val GROWTH_BRAIN_ENABLED)" != true ] || brain_profile=(--profile brain)
+    docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile "$PLATFORM" "${brain_profile[@]}" "$@"
   else docker compose --profile "$PLATFORM" "$@"; fi
 }
 
@@ -82,7 +85,15 @@ make_backup() {
   [ -d "data/$PLATFORM" ] || return 0
   mkdir -p backups || { warn "Cannot create backups/ — no snapshot taken."; return 1; }
   local f="backups/${PLATFORM}-$(date +%Y%m%d-%H%M%S)-preupdate.tar.gz" rc=0
-  tar czf "$f" --warning=no-file-changed "data/$PLATFORM" 2>/dev/null || rc=$?
+  local paths=("data/$PLATFORM")
+  if [ "$PLATFORM" = hermes ] && [ -d data/brain ]; then
+    paths+=("data/brain")
+    if [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ]; then
+      dc exec -T brain brain snapshot >/dev/null || return 1
+    fi
+  fi
+  (umask 077; tar czf "$f" --warning=no-file-changed "${paths[@]}" 2>/dev/null) || rc=$?
+  [ ! -f "$f" ] || chmod 600 "$f"
   if [ "$rc" -le 1 ]; then
     printf '%s' "$f"
     return 0
@@ -114,6 +125,10 @@ restore_backup() { # archive
   fi
   rm -rf "data/$PLATFORM"
   mv "$tmp/data/$PLATFORM" "data/$PLATFORM"
+  if [ "$PLATFORM" = hermes ] && [ -d "$tmp/data/brain" ]; then
+    rm -rf data/brain
+    mv "$tmp/data/brain" data/brain
+  fi
   rm -rf "$tmp"
 }
 

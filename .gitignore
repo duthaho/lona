@@ -12,3 +12,7 @@ backups/
 
 # Skill working state (specs, plans, research — local only)
 out/
+
+# Python build/test bytecode
+__pycache__/
+*.pyc

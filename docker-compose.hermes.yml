@@ -72,6 +72,35 @@ services:
       retries: 5
       start_period: 20s
 
+  brain:
+    profiles: ["brain"]
+    build:
+      context: .
+      dockerfile: apps/brain/Dockerfile
+    restart: unless-stopped
+    user: "${HERMES_UID:-1000}:${HERMES_GID:-1000}"
+    environment:
+      GROWTH_BRAIN_ENABLED: ${GROWTH_BRAIN_ENABLED:-false}
+      GROWTH_BRAIN_OWNER_ID: ${GROWTH_BRAIN_OWNER_ID:-}
+      GROWTH_BRAIN_INTERNAL_TOKEN: ${GROWTH_BRAIN_INTERNAL_TOKEN:-}
+      TELEGRAM_ALLOWED_USERS: ${TELEGRAM_ALLOWED_USERS:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      GROWTH_BRAIN_TZ: ${GROWTH_BRAIN_TZ:-Asia/Ho_Chi_Minh}
+      GROWTH_BRAIN_MONTHLY_BUDGET_USD: ${GROWTH_BRAIN_MONTHLY_BUDGET_USD:-10}
+      GROWTH_BRAIN_MODEL_DISTILL: ${GROWTH_BRAIN_MODEL_DISTILL:-}
+      GROWTH_BRAIN_INBOUND_PER_MINUTE: ${GROWTH_BRAIN_INBOUND_PER_MINUTE:-20}
+      GROWTH_BRAIN_INBOUND_PER_DAY: ${GROWTH_BRAIN_INBOUND_PER_DAY:-300}
+    volumes:
+      - ./data/brain:/data
+      - ./data/hermes/config.yaml:/config/hermes.yaml:ro
+    # Internal ingest only. No host ports or vault mount in the Hermes container.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+
 networks:
   default:
     driver_opts:

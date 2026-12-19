@@ -77,7 +77,7 @@ class ApiTests(unittest.TestCase):
             store,
             engine,
             worker,
-            static_dir=Path("cohub/static"),
+            static_dir=Path(__file__).resolve().parents[1] / "cohub/static",
             api_token="test-token",
             model_catalog=lambda refresh=False: {
                 "current": {"provider": "openrouter", "model": "free/default"},
