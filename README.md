@@ -13,6 +13,11 @@ Budget, timezone and distill model settings are documented in `.env.example` and
 the module README. The module is off by default and its data is included in backups.
 Ingress quotas use `GROWTH_BRAIN_INBOUND_PER_MINUTE` and
 `GROWTH_BRAIN_INBOUND_PER_DAY`, defaulting to 20 per rolling minute and 300 per day.
+Use `/b onboard` for the Staff/Principal + AI Agents Skill Map, `/b skills` for
+levels and evidence, and `evidence: <url> <skill>` for manual links. Automatic
+evidence requires owner confirmation. Optional GitHub polling uses
+`GROWTH_BRAIN_GITHUB_USER`, `GROWTH_BRAIN_GITHUB_REPOS` and the dedicated read-only
+`GROWTH_BRAIN_GITHUB_TOKEN`; see the module README for commands and setup.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 

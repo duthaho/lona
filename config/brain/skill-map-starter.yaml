@@ -1,0 +1,9 @@
+skills:
+  - {id: sk_system-design, name: System Design, track: staff, level: 1, target_level: 5, description: 'architecture scalability distributed systems thiết kế hệ thống'}
+  - {id: sk_technical-leadership, name: Technical Leadership, track: staff, level: 1, target_level: 5, description: 'mentoring alignment strategy RFC leadership lãnh đạo'}
+  - {id: sk_reliability, name: Reliability, track: staff, level: 1, target_level: 4, description: 'observability incidents testing reliability vận hành'}
+  - {id: sk_delivery, name: Engineering Delivery, track: staff, level: 1, target_level: 4, description: 'delivery collaboration review API database migration triển khai'}
+  - {id: sk_agent-design, name: Agent Design, track: ai_agents, level: 1, target_level: 5, description: 'agents tools orchestration planning memory tác tử'}
+  - {id: sk_retrieval, name: Retrieval, track: ai_agents, level: 1, target_level: 4, description: 'retrieval RAG embeddings search tìm kiếm'}
+  - {id: sk_evaluation, name: Evaluation, track: ai_agents, level: 1, target_level: 5, description: 'evaluation eval rubric benchmark quality đánh giá'}
+  - {id: sk_agent-security, name: Agent Security, track: ai_agents, level: 1, target_level: 4, description: 'security injection sandbox authorization bảo mật'}

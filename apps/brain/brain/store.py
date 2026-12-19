@@ -32,7 +32,7 @@ def uid(prefix: str) -> str:
 def migration(db: sqlite3.Connection, direction="up", target=None):
     """Down is for isolated migration verification; runtime only applies up."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    latest = 2
+    latest = 3
     if target is None:
         target = latest if direction == "up" else 0
     if (
@@ -166,6 +166,10 @@ class Store:
         ).hexdigest()
         stamp = now()
         with self.transaction() as db:
+            if db.execute(
+                "SELECT 1 FROM skill_command_receipts WHERE message_id=?", (message_id,)
+            ).fetchone():
+                raise BrainError("receipt_conflict")
             receipt = db.execute(
                 "SELECT source_id,content_sha256 FROM inbound_receipts WHERE message_id=?",
                 (message_id,),

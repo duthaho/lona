@@ -1,8 +1,8 @@
-# Growth Brain — stage 1
+# Growth Brain
 
 Private capture → redacted source → cited Markdown wiki for the Telegram owner.
-Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–5 and AC17–21. Ask, Skill Map,
-evidence, practice, reflection and MCP belong to subsequent issues.
+Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–5, AC7–10 and AC17–21.
+Ask, practice, reflection and MCP belong to separate issues.
 
 ## Enable and capture
 
@@ -39,9 +39,70 @@ OpenRouter model and fallback come from `data/hermes/config.yaml`. The sidecar u
 are refused rather than silently billed elsewhere. STT credentials remain in Hermes.
 
 Set the flag false and rerun `./deploy.sh hermes up` to disable the plugin and stop
-the sidecar, retaining all data. The Hermes image tag stays unchanged. Future
-confirmations use the approved text reply-keyboard `✅/❌ <code>` route, because
-custom Telegram callbacks do not reach this hook. Stage 2 owns nonce validation.
+the sidecar, retaining all data. The Hermes image tag stays unchanged.
+
+## Skill Map and evidence (AC7–10)
+
+`/b onboard` proposes the deterministic template in
+`config/brain/skill-map-starter.yaml`, without an LLM call. Send `✅ <code>` to
+accept or `❌ <code>` to reject. `/b skills` shows active skills, levels 1–5,
+confirmed evidence counts, last evidence activity and the three largest target
+level gaps. The generated view is versioned at `vault/skills/skill-map.md`.
+Use quotes for names containing spaces:
+
+```text
+/b skill add staff "Technical Writing"
+/b skill add ai_agents "Agent Memory"
+/b skill rename "Technical Writing" "Technical Communication"
+/b skill level "Technical Communication" 3
+/b skill rm "Agent Memory"
+evidence: https://example.com/design-doc "System Design"
+/b evidence
+/b evidence move ev_<id> "Agent Design"
+/b evidence rm ev_<id>
+```
+
+Skills may also be addressed by their ids from `/b skills`. Only explicit owner
+commands change levels; adding a source or evidence never increases them.
+Manual evidence is recorded immediately because the command is the owner's
+explicit decision. Only HTTP(S) URLs without credentials/secrets are accepted;
+adding evidence does not fetch that URL. `/b evidence` lists confirmed link ids
+for move/remove. Removing a skill hides it and retains its evidence history.
+
+After distillation, deterministic keyword matching against active skill names and
+descriptions proposes up to three skills, without another LLM request. URL sources
+display their original URL; notes/voice display their actual relative source file
+in the vault. GitHub proposals display only the canonical PR URL and actual skill
+name, never generated text or a PR body. Nothing automatic becomes confirmed
+evidence until `✅ <code>`. Rejection, replay and expiration do not add evidence.
+Nonces contain 128 random bits, use hashed lookup keys, are bound to the owner,
+single-use and valid for seven days. These confirmations use the approved text
+fallback because custom inline callbacks do not reach the Hermes hook. Tap the
+reply-keyboard button or send the full `✅/❌ <code>` line in the owner's private chat. Edited/group/topic or
+other-user messages cannot confirm. Confirmed evidence and pending actions survive
+restart and backup/restore. Expired proposals remain unconfirmed in the history.
+
+Configure both `GROWTH_BRAIN_GITHUB_USER` and `GROWTH_BRAIN_GITHUB_REPOS` (a
+comma-separated explicit list such as `duthaho/lona,duthaho/another-repo`). With
+neither set, polling is disabled; a partial configuration refuses startup. The
+optional `GROWTH_BRAIN_GITHUB_TOKEN` must be a dedicated fine-grained token with
+Metadata and Pull requests read-only access to those repositories. Leave it empty
+for public repos. Brain never falls back to `GITHUB_TOKEN` and cannot inspect a
+token's granted permissions; provision the token with read-only permissions.
+The wrapper issues GET only to GitHub's fixed API host, `/search/issues` and
+`/repos/<listed-repo>/pulls/<number>`, without redirects or environment proxies.
+
+After onboarding, polling runs immediately then every six hours (within AC9's
+24-hour window while the worker and GitHub remain available). Failed requests
+retry after an hour without advancing the durable cursor. Search is paginated,
+overlaps the last successful poll and starts with the previous two days on first
+run. Every candidate is rechecked for merged status, closed state, author and
+base repository. Incomplete or over-1000-result searches fail closed without
+advancing the cursor. PR text is redacted and
+used only as untrusted input to deterministic ranking. Existing proposal identities
+are retained after rejection, removal or moving evidence, preventing re-proposals.
+Unavailable GitHub access does not block capture or manual evidence. None of these
+operations consume LLM budget; distillation itself retains its existing budget gate.
 
 ## Storage, redaction and budget
 
@@ -54,6 +115,10 @@ runs it. Migration 002 adds source `origin='hook'`, receipt fingerprints and dur
 rate counters without editing migration 001. Its down migration removes those
 control fields/counters and is only tested on disposable databases. Roll back
 application code by disabling the module and retaining data.
+Migration 003 adds owner confirmation actions and command replay fingerprints;
+existing skill/evidence tables are preserved. Its down migration
+only drops those new control tables and is verified on disposable databases. Do
+not downgrade a live database: disable the module and retain data for rollback.
 
 Every new source records server-assigned `origin='hook'` in SQLite and Markdown;
 fetch rewrites preserve it. This labels the ingress path, not proof of human
