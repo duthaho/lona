@@ -15,7 +15,7 @@ from brain.github import GitHub, GitHubPoller, transport
 from brain.hermes_plugin import Hook
 from brain.security import BrainError
 from brain.service import Service, Telegram
-from brain.skills import Skills
+from brain.skills import INPUT_ERRORS, Skills
 from brain.store import Store, migration
 from test_brain import ENV, distill, event, inbound
 
@@ -78,7 +78,7 @@ class SkillsCase(SkillFixture):
         self.service.tick()
         self.assertEqual("distilled", self.store.source(source)["status"])
         self.assertEqual(
-            3,
+            1,
             self.store.db.execute(
                 "SELECT COUNT(*) FROM evidence WHERE origin='distill' AND status='proposed'"
             ).fetchone()[0],
@@ -86,6 +86,38 @@ class SkillsCase(SkillFixture):
         self.send("✅ " + self.code())
         self.assertEqual(1, len(self.confirmed()))
         self.assertEqual(1, self.llm.call.call_count)
+
+    def test_distill_ignores_unrelated_sources_and_ranks_only_matches(self):
+        self.onboard()
+        before = self.store.db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0]
+        for ident, text in enumerate(
+            ("Bánh mì recipe with pickled carrots", "Bump lodash to 4.17.21"), 500
+        ):
+            source = self.store.capture(str(ident), "note", text, None, False)
+            self.skills.distilled(source, text)
+            self.assertEqual([], self.skills.rank(text))
+        self.assertEqual(
+            0, self.store.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+        )
+        self.assertEqual(
+            before,
+            self.store.db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0],
+        )
+        self.assertEqual(
+            ["sk_retrieval"], [s["id"] for s in self.skills.rank("Retrieval RAG")]
+        )
+        matches = self.skills.rank("retrieval security agents delivery reliability")
+        self.assertEqual(3, len(matches))
+        self.assertTrue(
+            {s["id"] for s in matches}
+            <= {
+                "sk_retrieval",
+                "sk_agent-security",
+                "sk_agent-design",
+                "sk_delivery",
+                "sk_reliability",
+            }
+        )
 
     def test_telegram_reply_keyboard_owner_and_no_preview(self):
         response = Mock()
@@ -117,8 +149,14 @@ class SkillsCase(SkillFixture):
         self.send('/b skill rm "New Name"')
         self.assertEqual(8, len(self.skills.active()))
         for level in ("0", "6", "easy"):
-            with self.assertRaises(BrainError):
-                self.send("/b skill level Retrieval " + level)
+            self.assertEqual(
+                {"accepted": True}, self.send("/b skill level Retrieval " + level)
+            )
+            reply = self.store.db.execute(
+                "SELECT text FROM deliveries WHERE id=?", (f"command:{self.ident}",)
+            ).fetchone()[0]
+            self.assertEqual(INPUT_ERRORS["invalid_skill_level"], reply)
+        self.assertEqual(1, self.skills.skill("Retrieval")["level"])
         self.llm.call.assert_not_called()
         self.store.close()
         self.store = Store(self.root / "data")
@@ -174,24 +212,122 @@ class SkillsCase(SkillFixture):
             "https://user:pass@example.com",
             "https://example.com?token=secret",
         ):
-            with self.assertRaises(BrainError):
-                self.send(f"evidence: {url} Retrieval")
-        with self.assertRaises(BrainError):
-            self.send("evidence: https://example.com Unknown")
+            self.assertEqual(
+                {"accepted": True}, self.send(f"evidence: {url} Retrieval")
+            )
+            reply = self.store.db.execute(
+                "SELECT text FROM deliveries WHERE id=?", (f"command:{self.ident}",)
+            ).fetchone()[0]
+            self.assertEqual(INPUT_ERRORS["invalid_evidence_url"], reply)
+            self.assertNotIn(url, reply)
+        self.assertEqual(
+            {"accepted": True}, self.send("evidence: https://example.com Unknown")
+        )
+        reply = self.store.db.execute(
+            "SELECT text FROM deliveries WHERE id=?", (f"command:{self.ident}",)
+        ).fetchone()[0]
+        self.assertEqual(INPUT_ERRORS["unknown_or_ambiguous_skill"], reply)
         self.assertEqual([], self.confirmed())
+
+    def test_input_errors_are_delivered_once_and_receipted(self):
+        self.onboard()
+        with self.store.transaction():
+            self.skills.add("sk_ambiguous", "sk_retrieval", "staff")
+        cases = (
+            (
+                "evidence: https://example.com sk_retrieval",
+                "unknown_or_ambiguous_skill",
+            ),
+            ("/b skill add staff Retrieval", "duplicate_skill"),
+            ("/b skill rename Reliability Retrieval", "duplicate_skill"),
+            ("/b skill add invalid New", "invalid_skill_level_or_track"),
+            ('/b skill add staff "<script>"', "invalid_skill_name"),
+            ("/b skill level Reliability 9", "invalid_skill_level"),
+            ('/b skill rename "unclosed', "invalid_skill_command"),
+            ("/b evidence rm missing", "unknown_evidence"),
+            ("/b evidence move", "invalid_evidence_command"),
+            ("evidence: https://example.com", "invalid_skill_command"),
+        )
+        skills_before = [
+            tuple(r) for r in self.store.db.execute("SELECT * FROM skills ORDER BY id")
+        ]
+        vault_before = self.store.git("rev-parse", "HEAD")
+        for text, code in cases:
+            with self.subTest(text=text):
+                response = self.send(text)
+                self.assertEqual({"accepted": True}, response)
+                message_id = str(self.ident)
+                data = inbound(message_id, text)
+                self.service.inbound(data)
+                replies = self.store.db.execute(
+                    "SELECT text FROM deliveries WHERE id=?", (f"command:{message_id}",)
+                ).fetchall()
+                self.assertEqual([INPUT_ERRORS[code]], [r[0] for r in replies])
+                self.assertIsNotNone(
+                    self.store.db.execute(
+                        "SELECT 1 FROM skill_command_receipts WHERE message_id=?",
+                        (message_id,),
+                    ).fetchone()
+                )
+                with self.assertRaisesRegex(BrainError, "receipt_conflict"):
+                    self.service.inbound(inbound(message_id, "/b skills"))
+        self.assertEqual(
+            skills_before,
+            [
+                tuple(r)
+                for r in self.store.db.execute("SELECT * FROM skills ORDER BY id")
+            ],
+        )
+        self.assertEqual(vault_before, self.store.git("rev-parse", "HEAD"))
+        self.assertEqual([], self.confirmed())
+        while self.store.db.execute(
+            "SELECT 1 FROM deliveries WHERE state='queued'"
+        ).fetchone():
+            self.service.flush()
+        self.assertTrue(all(INPUT_ERRORS[code] in self.sent for _, code in cases))
+
+    def test_input_error_rolls_back_partial_mutation_and_internal_errors_propagate(
+        self,
+    ):
+        self.onboard()
+
+        def invalid(_):
+            self.skills.add("sk_partial", "Partial", "staff")
+            raise BrainError("duplicate_skill")
+
+        with patch.object(self.skills, "_execute", side_effect=invalid):
+            self.send("/b skill add staff Partial")
+        self.assertFalse(
+            self.store.db.execute(
+                "SELECT 1 FROM skills WHERE id='sk_partial'"
+            ).fetchone()
+        )
+        with (
+            patch.object(
+                self.skills, "_execute", side_effect=BrainError("secret_scan_failed")
+            ),
+            self.assertRaisesRegex(BrainError, "secret_scan_failed"),
+        ):
+            self.send("/b skill add staff Other")
+        self.assertIsNone(
+            self.store.db.execute(
+                "SELECT 1 FROM skill_command_receipts WHERE message_id=?",
+                (str(self.ident),),
+            ).fetchone()
+        )
 
     def test_distill_proposals_confirm_replay_and_removed_skill(self):
         self.onboard()
         source = self.store.capture(
-            "100", "note", "Retrieval RAG learning", None, False
+            "100", "note", "retrieval RAG security agents", None, False
         )
-        self.skills.distilled(source, "retrieval RAG")
+        self.skills.distilled(source, "retrieval RAG security agents")
         code = self.code()
         rows = self.store.db.execute("SELECT * FROM evidence").fetchall()
         self.assertEqual(3, len(rows))
         self.assertEqual([], self.confirmed())
         self.assertTrue(all(r["url"].startswith("sources/") for r in rows))
-        self.skills.distilled(source, "retrieval RAG")
+        self.skills.distilled(source, "retrieval RAG security agents")
         self.assertEqual(
             3, self.store.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
         )
@@ -199,7 +335,7 @@ class SkillsCase(SkillFixture):
         self.send("✅ " + code)
         self.assertEqual(1, len(self.confirmed()))
         self.send(f"/b evidence move {self.confirmed()[0]['id']} sk_delivery")
-        self.skills.distilled(source, "retrieval RAG")
+        self.skills.distilled(source, "retrieval RAG security agents")
         self.assertEqual(
             3, self.store.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
         )
@@ -215,7 +351,7 @@ class SkillsCase(SkillFixture):
         self.send("/b skill rm " + proposed["skill_id"])
         self.send("✅ " + other_code)
         self.assertEqual(1, len(self.confirmed()))
-        self.skills.distilled(source, "retrieval RAG")
+        self.skills.distilled(source, "retrieval RAG security agents")
         self.assertEqual(
             3, self.store.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
         )
@@ -263,6 +399,15 @@ class SkillsCase(SkillFixture):
             self.service.flush()
         self.assertEqual(2, len(self.sent))
         self.assertEqual(8, len(self.skills.active()))
+        self.assertEqual(
+            {"action": "skip", "reason": "growth_brain"},
+            asyncio.run(
+                hook(event("evidence: https://example.com Unknown", message_id="92"))
+            ),
+        )
+        self.service.flush()
+        self.assertEqual(INPUT_ERRORS["unknown_or_ambiguous_skill"], self.sent[-1])
+        self.assertEqual([], self.confirmed())
         self.llm.call.assert_not_called()
 
     def test_backup_snapshot_restore_and_migration_up_down(self):
@@ -349,10 +494,26 @@ class GitHubCase(SkillFixture):
         self.clock.return_value += 6 * 3600
         poller.tick()
         self.assertEqual(
-            3, self.store.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+            1, self.store.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
         )
         self.assertTrue(all(not token for _, _, token in self.requests))
         self.llm.call.assert_not_called()
+
+    def test_poll_does_not_propose_unrelated_prs(self):
+        self.onboard()
+        for text in ("Bánh mì recipe with pickled carrots", "Bump lodash to 4.17.21"):
+            self.pr.update(title=text, body="")
+            self.clock.return_value += 6 * 3600
+            GitHubPoller(self.skills, self.github, self.clock).tick()
+        self.assertEqual(
+            0, self.store.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+        )
+        self.assertEqual(
+            0,
+            self.store.db.execute(
+                "SELECT COUNT(*) FROM deliveries WHERE id LIKE 'proposal:%'"
+            ).fetchone()[0],
+        )
 
     def test_filter_open_unmerged_wrong_author_repo_and_url(self):
         original = dict(self.pr)

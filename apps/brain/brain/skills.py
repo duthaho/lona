@@ -16,6 +16,19 @@ import yaml
 from .security import BrainError
 from .store import now, uid
 
+INPUT_ERRORS = {
+    "unknown_or_ambiguous_skill": "Không tìm thấy skill duy nhất. Gửi /b skills và dùng id của skill.",
+    "invalid_evidence_url": "URL evidence không hợp lệ. Dùng URL http(s) không chứa credential hoặc secret.",
+    "invalid_skill_command": "Lệnh skill không hợp lệ. Dùng /b skill add|rm|rename|level; đặt tên có khoảng trắng trong dấu nháy.",
+    "invalid_evidence_command": "Lệnh evidence không hợp lệ. Dùng evidence: <url> <skill> hoặc /b evidence move|rm <id>.",
+    "invalid_skill_level": "Level skill phải là số nguyên từ 1 đến 5.",
+    "invalid_skill_level_or_track": "Track phải là staff hoặc ai_agents; level phải từ 1 đến 5.",
+    "invalid_skill_name": "Tên skill không hợp lệ. Dùng tên dài 1–100 ký tự, không chứa URL hoặc ký tự định dạng.",
+    "duplicate_skill": "Tên skill đã tồn tại. Gửi /b skills để kiểm tra và chọn tên khác.",
+    "unknown_evidence": "Không tìm thấy evidence đã xác nhận. Gửi /b evidence để xem id.",
+    "duplicate_evidence": "Evidence này đã liên kết với skill đích. Gửi /b evidence để kiểm tra.",
+}
+
 
 class Skills:
     def __init__(self, store, owner, clock=time.time, template=None):
@@ -221,21 +234,19 @@ class Skills:
 
     def rank(self, text):
         words = set(re.findall(r"\w+", text.casefold()))
-        return sorted(
-            self.active(),
-            key=lambda s: (
-                -len(
-                    words
-                    & set(
-                        re.findall(
-                            r"\w+",
-                            (s["name"] + " " + (s["description"] or "")).casefold(),
-                        )
-                    )
-                ),
-                s["id"],
-            ),
-        )[:3]
+        scored = []
+        for skill in self.active():
+            keywords = set(
+                re.findall(
+                    r"\w+",
+                    (skill["name"] + " " + (skill["description"] or "")).casefold(),
+                )
+            )
+            score = len(words & keywords)
+            if score:
+                scored.append((score, skill))
+        scored.sort(key=lambda item: (-item[0], item[1]["id"]))
+        return [skill for _, skill in scored[:3]]
 
     def distilled(self, source_id, text):
         with self.store.transaction():
@@ -283,118 +294,133 @@ class Skills:
                 if receipt[0] != fingerprint:
                     raise BrainError("receipt_conflict")
                 return True
+            # Roll back any partial mutation before acknowledging an input error.
+            self.store.db.execute("SAVEPOINT skill_command")
             try:
-                parts = shlex.split(text)
-            except ValueError:
-                raise BrainError("invalid_skill_command") from None
-            if text == "/b onboard":
-                if self.active():
-                    response = self.view()
-                else:
-                    payload = yaml.safe_load(self.template.read_text())
-                    code = self.nonce("onboard", payload=payload)
-                    response = (
-                        "Skill Map khởi đầu:\n"
-                        + "\n".join(
-                            f"{s['name']}: {s['level']}/5 → {s['target_level']}/5"
-                            for s in payload["skills"]
-                        )
-                        + f"\n✅ {code}\n❌ {code}"
-                    )
-            elif text == "/b skills":
-                response = self.view()
-            elif parts[0] in {"✅", "❌"} and len(parts) == 2:
-                response = self.confirm(parts[1], parts[0] == "✅")
-            elif parts[0] == "evidence:" and len(parts) >= 3:
-                url, skill = self.url(parts[1]), self.skill(" ".join(parts[2:]))
-                key = "manual:" + hashlib.sha256(url.encode()).hexdigest()
-                if not self.store.db.execute(
-                    "SELECT 1 FROM evidence WHERE external_key=? AND skill_id=?",
-                    (key, skill["id"]),
-                ).fetchone():
-                    self.store.db.execute(
-                        "INSERT INTO evidence(id,skill_id,kind,url,external_key,origin,status,occurred_at,proposed_at,decided_at) "
-                        "VALUES(?,?,'other',?,?,'manual','confirmed',?,?,?)",
-                        (uid("ev_"), skill["id"], url, key, now(), now(), now()),
-                    )
-                response = "Đã thêm evidence."
-            elif parts[:2] == ["/b", "skill"]:
-                if len(parts) == 5 and parts[2] == "add":
-                    self.add(uid("sk_"), parts[4], parts[3])
-                elif len(parts) == 4 and parts[2] == "rm":
-                    skill = self.skill(parts[3])
-                    self.store.db.execute(
-                        "UPDATE skills SET status='removed',updated_at=? WHERE id=?",
-                        (now(), skill["id"]),
-                    )
-                elif len(parts) == 5 and parts[2] in {"rename", "level"}:
-                    skill = self.skill(parts[3])
-                    if parts[2] == "rename":
-                        name = self.label(parts[4])
-                        if self.store.db.execute(
-                            "SELECT 1 FROM skills WHERE name=? COLLATE NOCASE AND id<>? AND status='active'",
-                            (name, skill["id"]),
-                        ).fetchone():
-                            raise BrainError("duplicate_skill")
-                        self.store.db.execute(
-                            "UPDATE skills SET name=?,updated_at=? WHERE id=?",
-                            (name, now(), skill["id"]),
-                        )
-                    else:
-                        if parts[4] not in {"1", "2", "3", "4", "5"}:
-                            raise BrainError("invalid_skill_level")
-                        self.store.db.execute(
-                            "UPDATE skills SET level=?,updated_at=? WHERE id=?",
-                            (int(parts[4]), now(), skill["id"]),
-                        )
-                else:
-                    raise BrainError("invalid_skill_command")
-                response = self.view()
-            elif parts[:2] == ["/b", "evidence"]:
-                if len(parts) == 2:
-                    response = (
-                        "\n".join(
-                            f"{r['id']} → {r['skill_id']} {r['url']}"
-                            for r in self.store.db.execute(
-                                "SELECT * FROM evidence WHERE status='confirmed' ORDER BY id"
-                            )
-                        )
-                        or "Chưa có evidence."
-                    )
-                elif len(parts) in {4, 5} and parts[2] in {"rm", "move"}:
-                    row = self.store.db.execute(
-                        "SELECT * FROM evidence WHERE id=? AND status='confirmed'",
-                        (parts[3],),
-                    ).fetchone()
-                    if not row:
-                        raise BrainError("unknown_evidence")
-                    if parts[2] == "rm" and len(parts) == 4:
-                        self.store.db.execute(
-                            "UPDATE evidence SET status='removed',decided_at=? WHERE id=?",
-                            (now(), row["id"]),
-                        )
-                    elif parts[2] == "move" and len(parts) == 5:
-                        skill = self.skill(parts[4])
-                        if self.store.db.execute(
-                            "SELECT 1 FROM evidence WHERE external_key=? AND skill_id=? AND id<>?",
-                            (row["external_key"], skill["id"], row["id"]),
-                        ).fetchone():
-                            raise BrainError("duplicate_evidence")
-                        self.store.db.execute(
-                            "UPDATE evidence SET skill_id=?,decided_at=? WHERE id=?",
-                            (skill["id"], now(), row["id"]),
-                        )
-                    else:
-                        raise BrainError("invalid_evidence_command")
-                    response = "Đã cập nhật evidence."
-                else:
-                    raise BrainError("invalid_evidence_command")
+                response = self._execute(text)
+            except BrainError as exc:
+                if str(exc) not in INPUT_ERRORS:
+                    raise
+                self.store.db.execute("ROLLBACK TO skill_command")
+                self.store.db.execute("RELEASE skill_command")
+                response = INPUT_ERRORS[str(exc)]
             else:
-                raise BrainError("invalid_skill_command")
-            self.export()
+                self.store.db.execute("RELEASE skill_command")
+                self.export()
             self.reply(message_id, response)
             self.store.db.execute(
                 "INSERT INTO skill_command_receipts VALUES(?,?)",
                 (message_id, fingerprint),
             )
         return True
+
+    def _execute(self, text):
+        try:
+            parts = shlex.split(text)
+        except ValueError:
+            raise BrainError("invalid_skill_command") from None
+        if text == "/b onboard":
+            if self.active():
+                response = self.view()
+            else:
+                payload = yaml.safe_load(self.template.read_text())
+                code = self.nonce("onboard", payload=payload)
+                response = (
+                    "Skill Map khởi đầu:\n"
+                    + "\n".join(
+                        f"{s['name']}: {s['level']}/5 → {s['target_level']}/5"
+                        for s in payload["skills"]
+                    )
+                    + f"\n✅ {code}\n❌ {code}"
+                )
+        elif text == "/b skills":
+            response = self.view()
+        elif parts[0] in {"✅", "❌"} and len(parts) == 2:
+            response = self.confirm(parts[1], parts[0] == "✅")
+        elif parts[0] == "evidence:" and len(parts) >= 3:
+            url, skill = self.url(parts[1]), self.skill(" ".join(parts[2:]))
+            key = "manual:" + hashlib.sha256(url.encode()).hexdigest()
+            if not self.store.db.execute(
+                "SELECT 1 FROM evidence WHERE external_key=? AND skill_id=?",
+                (key, skill["id"]),
+            ).fetchone():
+                self.store.db.execute(
+                    "INSERT INTO evidence(id,skill_id,kind,url,external_key,origin,status,occurred_at,proposed_at,decided_at) "
+                    "VALUES(?,?,'other',?,?,'manual','confirmed',?,?,?)",
+                    (uid("ev_"), skill["id"], url, key, now(), now(), now()),
+                )
+            response = "Đã thêm evidence."
+        elif parts[:2] == ["/b", "skill"]:
+            if len(parts) == 5 and parts[2] == "add":
+                self.add(uid("sk_"), parts[4], parts[3])
+            elif len(parts) == 4 and parts[2] == "rm":
+                skill = self.skill(parts[3])
+                self.store.db.execute(
+                    "UPDATE skills SET status='removed',updated_at=? WHERE id=?",
+                    (now(), skill["id"]),
+                )
+            elif len(parts) == 5 and parts[2] in {"rename", "level"}:
+                skill = self.skill(parts[3])
+                if parts[2] == "rename":
+                    name = self.label(parts[4])
+                    if self.store.db.execute(
+                        "SELECT 1 FROM skills WHERE name=? COLLATE NOCASE AND id<>? AND status='active'",
+                        (name, skill["id"]),
+                    ).fetchone():
+                        raise BrainError("duplicate_skill")
+                    self.store.db.execute(
+                        "UPDATE skills SET name=?,updated_at=? WHERE id=?",
+                        (name, now(), skill["id"]),
+                    )
+                else:
+                    if parts[4] not in {"1", "2", "3", "4", "5"}:
+                        raise BrainError("invalid_skill_level")
+                    self.store.db.execute(
+                        "UPDATE skills SET level=?,updated_at=? WHERE id=?",
+                        (int(parts[4]), now(), skill["id"]),
+                    )
+            else:
+                raise BrainError("invalid_skill_command")
+            response = self.view()
+        elif parts[:2] == ["/b", "evidence"]:
+            if len(parts) == 2:
+                response = (
+                    "\n".join(
+                        f"{r['id']} → {r['skill_id']} {r['url']}"
+                        for r in self.store.db.execute(
+                            "SELECT * FROM evidence WHERE status='confirmed' ORDER BY id"
+                        )
+                    )
+                    or "Chưa có evidence."
+                )
+            elif len(parts) in {4, 5} and parts[2] in {"rm", "move"}:
+                row = self.store.db.execute(
+                    "SELECT * FROM evidence WHERE id=? AND status='confirmed'",
+                    (parts[3],),
+                ).fetchone()
+                if not row:
+                    raise BrainError("unknown_evidence")
+                if parts[2] == "rm" and len(parts) == 4:
+                    self.store.db.execute(
+                        "UPDATE evidence SET status='removed',decided_at=? WHERE id=?",
+                        (now(), row["id"]),
+                    )
+                elif parts[2] == "move" and len(parts) == 5:
+                    skill = self.skill(parts[4])
+                    if self.store.db.execute(
+                        "SELECT 1 FROM evidence WHERE external_key=? AND skill_id=? AND id<>?",
+                        (row["external_key"], skill["id"], row["id"]),
+                    ).fetchone():
+                        raise BrainError("duplicate_evidence")
+                    self.store.db.execute(
+                        "UPDATE evidence SET skill_id=?,decided_at=? WHERE id=?",
+                        (skill["id"], now(), row["id"]),
+                    )
+                else:
+                    raise BrainError("invalid_evidence_command")
+                response = "Đã cập nhật evidence."
+            else:
+                raise BrainError("invalid_evidence_command")
+        else:
+            raise BrainError("invalid_skill_command")
+        return response

@@ -51,7 +51,7 @@ from brain.store import Store
 from brain.skills import Skills
 from brain.wiki import apply
 store = Store(Path('data/brain'))
-source = store.capture('1', 'note', 'fixture fact', None, False)
+source = store.capture('1', 'note', 'fixture fact retrieval RAG security agents', None, False)
 apply({'summary': 'fixture', 'pages': [{'slug': 'fixture', 'title': 'Fixture', 'aliases': [],
        'sources': [source], 'markdown': f'fixture fact [^{source}]', 'contradictions': []}]}, store, source)
 skills = Skills(store, '1111')
@@ -61,7 +61,7 @@ draft = store.db.execute("SELECT text FROM deliveries WHERE id='command:10'").fe
 code = re.search(r'✅ (e[0-9a-f]{32})', draft)[1]
 skills.command('11', '✅ ' + code)
 skills.command('12', 'evidence: https://example.com/fixture Retrieval')
-skills.distilled(source, 'fixture fact')
+skills.distilled(source, 'fixture fact retrieval RAG security agents')
 store.snapshot('2026-12-19')
 store.close()
 PY

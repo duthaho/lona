@@ -69,8 +69,17 @@ explicit decision. Only HTTP(S) URLs without credentials/secrets are accepted;
 adding evidence does not fetch that URL. `/b evidence` lists confirmed link ids
 for move/remove. Removing a skill hides it and retains its evidence history.
 
+Invalid skill/evidence commands queue a short, fixed explanation for the owner
+(for example, unknown/ambiguous skill, invalid URL, duplicate name or level outside
+1–5). They leave skills/evidence unchanged and record the message receipt, so
+replays do not create repeated error messages. Errors never echo the supplied
+text or URL. These commands are acknowledged with HTTP 202 by the internal API;
+invalid request envelopes still return 400, and receipt conflicts still return 409.
+
 After distillation, deterministic keyword matching against active skill names and
-descriptions proposes up to three skills, without another LLM request. URL sources
+descriptions proposes up to three matching skills, without another LLM request.
+A source with no keyword overlap produces no evidence proposals; a single matching
+skill produces one proposal. URL sources
 display their original URL; notes/voice display their actual relative source file
 in the vault. GitHub proposals display only the canonical PR URL and actual skill
 name, never generated text or a PR body. Nothing automatic becomes confirmed
