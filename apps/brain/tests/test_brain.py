@@ -1160,7 +1160,7 @@ class FetchAndMigrationTests(unittest.TestCase):
                 "INSERT INTO sources (id,kind,status,captured_at,updated_at) VALUES ('legacy','note','queued','old','old')"
             )
             db.execute("INSERT INTO inbound_receipts VALUES ('1','legacy')")
-            migration(db)
+            migration(db, target=2)
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
             self.assertEqual(
                 db.execute("SELECT origin FROM sources").fetchone()[0], "hook"
@@ -1213,7 +1213,7 @@ class FetchAndMigrationTests(unittest.TestCase):
         db = sqlite3.connect(":memory:", isolation_level=None)
         db.execute("PRAGMA foreign_keys=ON")
         migration(db)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
         migration(db, "down")
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
         self.assertFalse(

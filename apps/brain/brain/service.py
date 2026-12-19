@@ -42,6 +42,7 @@ class Telegram:
                 data = json.loads(response.read(32_000))
                 if not data.get("ok"):
                     raise BrainError("telegram_unavailable")
+                return data.get("result", {}).get("message_id")
         except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
             raise BrainError("telegram_unavailable") from None
 
@@ -58,10 +59,12 @@ class Service:
         per_minute=20,
         per_day=300,
         clock=time.time,
+        practice=None,
     ):
         if any(type(value) is not int or value < 1 for value in (per_minute, per_day)):
             raise BrainError("invalid_inbound_rate_limit")
         self.store, self.llm, self.owner = store, llm, owner
+        self.practice = practice
         self.sender, self.fetcher = sender, fetcher
         self.per_minute, self.per_day, self.clock = per_minute, per_day, clock
 
@@ -103,6 +106,8 @@ class Service:
         removals = {}
         cleaned = self.store.clean(text, redactions=removals)
         redacted = bool(removals) or data.get("redacted", False)
+        if self.practice and self.practice.inbound(data, cleaned, redacted):
+            return {"accepted": True}
         if cleaned.startswith("/b"):
             with self.store.lock:
                 if cleaned == "/b status":
@@ -156,20 +161,26 @@ class Service:
     def tick(self):
         with self.store.lock:
             self.llm.resume()
+            if self.practice:
+                self.practice.tick()
             job = self.store.db.execute(
-                "SELECT * FROM jobs WHERE status='queued' ORDER BY created_at LIMIT 1"
+                "SELECT * FROM jobs WHERE status='queued' AND run_after<=? ORDER BY created_at,rowid LIMIT 1",
+                (self.practice.stamp() if self.practice else now(),),
             ).fetchone()
             if job:
                 self.store.db.execute(
                     "UPDATE jobs SET status='running',attempts=attempts+1 WHERE id=?",
                     (job["id"],),
                 )
-                source_id = json.loads(job["payload_json"])["source_id"]
+                source_id = json.loads(job["payload_json"]).get("source_id")
             else:
                 source_id = None
         if job:
             try:
-                self.process(job, source_id)
+                if job["kind"] in {"gen_items", "grade"} and self.practice:
+                    self.practice.process(job)
+                else:
+                    self.process(job, source_id)
                 with self.store.lock:
                     self.store.db.execute(
                         "UPDATE jobs SET status='done',updated_at=? WHERE id=?",
@@ -204,10 +215,13 @@ class Service:
                             source_id,
                         ),
                     )
-                    self.store.delivery(
-                        f"result:{source_id}",
-                        f"Đã lưu source {source_id}, chưa xử lý được ({code}). Không tạo nội dung wiki giả.",
-                    )
+                    if source_id is not None:
+                        self.store.delivery(
+                            f"result:{source_id}",
+                            f"Đã lưu source {source_id}, chưa xử lý được ({code}). Không tạo nội dung wiki giả.",
+                        )
+                if source_id is None and self.practice:
+                    self.practice.failed(job)
             except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
                 with self.store.transaction() as db:
                     db.execute(
@@ -218,10 +232,13 @@ class Service:
                         "UPDATE sources SET status='failed',fail_reason='processing_failed' WHERE id=?",
                         (source_id,),
                     )
-                    self.store.delivery(
-                        f"result:{source_id}",
-                        "Đã lưu capture; xử lý thất bại. Gửi /b status để kiểm tra.",
-                    )
+                    if source_id is not None:
+                        self.store.delivery(
+                            f"result:{source_id}",
+                            "Đã lưu capture; xử lý thất bại. Gửi /b status để kiểm tra.",
+                        )
+                if source_id is None and self.practice:
+                    self.practice.failed(job)
         self.flush()
         return job is not None
 
@@ -278,8 +295,20 @@ class Service:
 
     def flush(self):
         with self.store.transaction() as db:
+            paused = bool(self.practice and self.practice.paused())
+            day = (
+                self.practice.clock().astimezone(self.practice.tz).date().isoformat()
+                if self.practice
+                else ""
+            )
             row = db.execute(
-                "SELECT * FROM deliveries WHERE state='queued' ORDER BY created_at LIMIT 1"
+                """SELECT d.* FROM deliveries d WHERE state='queued' AND
+                (id NOT LIKE 'quiz:%' OR (?=0 AND EXISTS
+                  (SELECT 1 FROM practice_deliveries p JOIN review_log l ON l.id=p.log_id
+                   WHERE p.delivery_id=d.id AND p.local_date=? AND l.answered_at IS NULL AND l.answer_text IS NULL)))
+                AND (id NOT LIKE 'practice-reminder:%' OR (?=0 AND id=?))
+                ORDER BY created_at,rowid LIMIT 1""",
+                (int(paused), day, int(paused), "practice-reminder:" + day),
             ).fetchone()
             if row:
                 db.execute(
@@ -288,10 +317,12 @@ class Service:
         if row:
             # Telegram lacks an idempotency key. Never replay an uncertain send after a crash.
             try:
-                self.sender(self.store.clean(row["text"]))
+                message_id = self.sender(self.store.clean(row["text"]))
             except BrainError:
                 return
             with self.store.lock:
+                if self.practice:
+                    self.practice.delivered(row["id"], message_id)
                 self.store.db.execute(
                     "UPDATE deliveries SET state='sent' WHERE id=?", (row["id"],)
                 )

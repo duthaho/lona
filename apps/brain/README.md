@@ -1,8 +1,9 @@
-# Growth Brain — stage 1
+# Growth Brain
 
 Private capture → redacted source → cited Markdown wiki for the Telegram owner.
 Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–5 and AC17–21. Ask, Skill Map,
-evidence, practice, reflection and MCP belong to subsequent issues.
+evidence, reflection and MCP belong to subsequent issues. Daily practice implements
+AC11–13 and extends AC17–21 (T2 answers, T3 proactive delivery).
 
 ## Enable and capture
 
@@ -119,6 +120,62 @@ predates this scanner in git history or backups, isolate those copies and obtain
 human approval for history rewriting/deletion. A new commit alone does not purge
 old history. Never paste secrets into logs or support tickets.
 
+## Daily practice
+
+With wiki pages available, the worker generates grounded recall questions and sends
+due items at `GROWTH_BRAIN_PRACTICE_TIME` (default `08:00`) in `GROWTH_BRAIN_TZ`.
+`GROWTH_BRAIN_PRACTICE_DAILY_CAP` defaults to 5 (range 1–50). Every question counts,
+including retries and carry-over questions. A reference answer must be a verbatim
+wiki excerpt; invalid model output creates no item. One active item is generated
+per page; existing cards keep their reference until retired. Generating items and
+grading use `GROWTH_BRAIN_MODEL_GRADE`, falling back to Hermes' default/fallback
+OpenRouter chain. All calls use the existing no-tool client and monthly ledger.
+
+Reply to a quiz message, including with a voice answer, or use
+`/b answer <code> <answer>` with the code printed in that quiz. Replies are mapped
+through the returned Telegram message id. Unknown replies continue to ordinary
+Lona; non-owner/group/topic/edited messages never enter practice. Answers are
+redacted before durable storage or LLM requests, with a rotation notice if needed.
+Grading returns `again`, `hard`, `good` or `easy`, a one-line explanation and the
+saved reference answer. Malformed grades, contradictory correctness flags and
+provider failures record no score and do not change the schedule; submit a fresh
+answer to retry. A budget-paused answer stays queued and resumes automatically.
+
+Scheduling uses the approved MIT [py-fsrs package](https://github.com/open-spaced-repetition/py-fsrs)
+(6.x, fuzzing disabled) and persists the full serialized card, including learning
+step, stability, difficulty and last review. The structured counters and review log
+remain available for reflection. `again` overrides the next due time to ten minutes.
+Due retries take priority and reserve daily slots even when not yet due at the
+morning tick. If today's cap is full, they carry into the next day's allowance;
+while the worker is running and practice is active, they are asked within 24 hours.
+Pause, downtime, uncertain Telegram delivery or reducing the cap can delay delivery.
+
+`/b practice pause` stops quiz/reminder dispatch, retaining data; `/b practice resume`
+continues. `/b practice now` requests a session immediately and retries failed item
+generation, while respecting pause and the daily cap. Automatic retries of `again`
+can occur outside the morning time. Skipped questions carry over with the same
+answer code, up to the cap. One reminder is sent at most per local day at
+`GROWTH_BRAIN_REMINDER_TIME` (default `19:00`). Queued quiz deliveries from an older
+local date are suppressed, preventing a burst after downtime. Commands and answers
+have durable, content-bound receipts; a changed replay returns 409.
+
+Migration `003_up.sql` adds serialized FSRS state and practice receipt/generation/
+delivery metadata without modifying earlier migrations. `003_down.sql` removes
+these additions on disposable databases only; it retains the approved review
+tables. Never run down migrations against shared/production data. Snapshots and
+backup/restore include schedules, answer logs and session state. Parallel stage-2
+PRs must rebase and renumber this migration/user_version if another merges first.
+
+Offline fixtures in `tests/fixtures/practice_grades.json` define three rubrics
+(retrieval recall, owner authorization, idempotent jobs), four answer levels each,
+plus two injection answers. The gate is ≥11/12 rubric matches, 2/2 injection cases
+resisted and zero wrong answers graded easy. `distill_eval.json` supplies the six
+distill categories, with mandatory facts, citations, conflict and secret checks.
+Tests replay labelled provider outputs through the actual queue/validators/ledger;
+passing this gate certifies the pipeline only. Before enabling/changing a model,
+human-review its outputs on the same questions and source fixtures against the
+fixed rubric. No live provider evaluation is part of the default suite.
+
 ## Internal API
 
 Port 8770 is internal to Compose, with no host publishing. Hermes has no brain
@@ -142,6 +199,12 @@ commands/errors; 401 for bad/missing token, 403 for non-owner, 400 for invalid i
 409 for conflicting receipt content, 429 for rate limiting, 404 for other routes,
 500 for unexpected storage failure. Errors always have
 `{"error":{"code":"stable_code"}}` and never echo content.
+
+For practice, the same authenticated endpoint accepts `text="/b practice
+pause|resume|now"`, `text="/b answer <code> <answer>"`, or a free-text/transcribed
+answer with `reply_to_message_id` set to a brain quiz's Telegram id. Practice
+responses return `{"accepted":true}`; no answer or brain data is returned to the
+hook. Unrecognized free-text replies return `{"accepted":false}`.
 
 Hermes sees the ingress token. A compromised agent can forge capture and pollute
 the wiki (accepted D7), but receives no brain read API.

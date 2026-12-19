@@ -49,6 +49,7 @@ def post(payload, token):
     ) as response:
         if response.status != 202:
             raise BrainError("ingress_unavailable")
+        return json.loads(response.read(32_000))
 
 
 class Hook:
@@ -87,6 +88,7 @@ class Hook:
             voice = getattr(event.message_type, "value", "") == "voice"
             if not (
                 voice
+                or payload["reply_to_message_id"] is not None
                 or re.fullmatch(r"https?://\S+", text.strip(), re.IGNORECASE)
                 or re.match(
                     r"(?i)^(note:|learned:|ask:|evidence:|/b(?:\s|$)|[✅❌]\s+)",
@@ -144,7 +146,9 @@ class Hook:
                         except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
                             logger.warning("Growth Brain voice cleanup failed")
             try:
-                await asyncio.to_thread(self.send, payload, self.token)
+                result = await asyncio.to_thread(self.send, payload, self.token)
+                if isinstance(result, dict) and result.get("accepted") is False:
+                    return None
             except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
                 # A failed capture must never fall through into the main agent/session.
                 logger.warning("Growth Brain capture unavailable")

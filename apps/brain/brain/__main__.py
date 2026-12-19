@@ -15,6 +15,7 @@ import yaml
 
 from .api import server
 from .llm import LLM
+from .practice import Practice
 from .security import BrainError, load_patterns, owner_id, redact
 from .service import Service, Telegram
 from .store import Store
@@ -76,11 +77,35 @@ def main():
             tz=os.environ.get("GROWTH_BRAIN_TZ", "Asia/Ho_Chi_Minh"),
             prices=prices,
         )
+        grade_models = [
+            os.environ.get("GROWTH_BRAIN_MODEL_GRADE") or config["model"]["default"]
+        ]
+        if fallback.get("provider", "openrouter") == "openrouter" and fallback.get(
+            "model"
+        ) not in {None, grade_models[0]}:
+            grade_models.append(fallback["model"])
+        practice_llm = LLM(
+            store,
+            grade_models,
+            os.environ.get("OPENROUTER_API_KEY", ""),
+            budget=os.environ.get("GROWTH_BRAIN_MONTHLY_BUDGET_USD", "10"),
+            tz=os.environ.get("GROWTH_BRAIN_TZ", "Asia/Ho_Chi_Minh"),
+            prices=prices,
+        )
+        practice = Practice(
+            store,
+            practice_llm,
+            tz=os.environ.get("GROWTH_BRAIN_TZ", "Asia/Ho_Chi_Minh"),
+            daily_cap=int(os.environ.get("GROWTH_BRAIN_PRACTICE_DAILY_CAP", "5")),
+            practice_time=os.environ.get("GROWTH_BRAIN_PRACTICE_TIME", "08:00"),
+            reminder_time=os.environ.get("GROWTH_BRAIN_REMINDER_TIME", "19:00"),
+        )
         service = Service(
             store,
             llm,
             owner,
             Telegram(os.environ.get("TELEGRAM_BOT_TOKEN", ""), owner).send,
+            practice=practice,
             per_minute=int(os.environ.get("GROWTH_BRAIN_INBOUND_PER_MINUTE", "20")),
             per_day=int(os.environ.get("GROWTH_BRAIN_INBOUND_PER_DAY", "300")),
         )

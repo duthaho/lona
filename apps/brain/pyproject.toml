@@ -7,7 +7,7 @@ name = "growth-brain"
 version = "0.1.0"
 description = "Private capture and versioned learning wiki for Lona"
 requires-python = ">=3.11"
-dependencies = ["PyYAML>=6.0.1,<7"]
+dependencies = ["PyYAML>=6.0.1,<7", "fsrs>=6.3.4,<7"]
 
 [project.scripts]
 brain = "brain.__main__:main"
