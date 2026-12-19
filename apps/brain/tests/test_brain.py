@@ -527,6 +527,29 @@ class Case(unittest.TestCase):
                     r"(?:from|import)\s+(?:openai|anthropic|httpx|requests)\b",
                 )
 
+    def test_startup_yaml_failure_never_echoes_configuration_body(self):
+        import yaml
+        from brain.__main__ import main
+
+        original = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if str(path) == "/config/hermes.yaml":
+                raise yaml.YAMLError("sk-sensitive-config-body")
+            return original(path, *args, **kwargs)
+
+        with (
+            patch.dict(os.environ, ENV, clear=True),
+            patch(
+                "sys.argv", ["brain", "serve", "--data-dir", str(self.root / "startup")]
+            ),
+            patch.object(Path, "read_text", read),
+            self.assertRaises(SystemExit) as error,
+        ):
+            main()
+        self.assertNotIn("sk-sensitive-config-body", str(error.exception))
+        self.assertIn("refused to start", str(error.exception))
+
     def test_snapshot_restore_and_rebuild(self):
         self.service.inbound(inbound())
         self.service.tick()

@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import threading
 from datetime import UTC, datetime
 from functools import partial
@@ -110,7 +111,7 @@ def main():
             httpd.server_close()
     except BrainError as exc:
         raise SystemExit("Brain refused to start: " + str(exc)) from None
-    except (ValueError, KeyError, OSError):
+    except (ValueError, KeyError, OSError, yaml.YAMLError, sqlite3.DatabaseError):
         raise SystemExit(
             "Brain refused to start: invalid configuration or unavailable storage"
         ) from None
