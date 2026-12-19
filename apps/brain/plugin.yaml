@@ -1,0 +1,5 @@
+name: growth-brain
+kind: standalone
+version: 0.1.0
+description: Private capture ingress hook; no agent tools
+license: MIT
