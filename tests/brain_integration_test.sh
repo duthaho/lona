@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Stage 1: deploy opt-in, private data mounts, backup permissions and fresh-host restore.
+# shellcheck source=tests/helpers.sh
+source "$(dirname "$0")/helpers.sh"
+sandbox_setup
+trap 'sandbox_teardown' EXIT
+cp "$REPO_ROOT/.env.example" "$SANDBOX/"
+cp "$REPO_ROOT/docker-compose.hermes.yml" "$SANDBOX/"
+mkdir -p "$SANDBOX/apps" "$SANDBOX/data/hermes"
+cp -r "$REPO_ROOT/apps/brain" "$SANDBOX/apps/brain"
+touch "$SANDBOX/data/hermes/.env"
+fake_docker_setup
+cd "$SANDBOX" || exit
+printf 'fixture\n' > data/hermes/state.txt
+
+# Disabled means no plugin, no brain data and no profile.
+PATH="$PATH" bash ./deploy.sh hermes up > disabled.log
+[ ! -d data/brain ] || fail "disabled module created data"
+[ ! -d data/hermes/plugins/growth-brain ] || fail "disabled module installed plugin"
+
+cat >> .env <<'EOF'
+GROWTH_BRAIN_ENABLED=true
+GROWTH_BRAIN_OWNER_ID=1111
+EOF
+bash ./deploy.sh hermes up > enabled.log
+token="$(sed -n 's/^GROWTH_BRAIN_INTERNAL_TOKEN=//p' .env)"
+[ "${#token}" -ge 32 ] || fail "missing strong internal token"
+! grep -Fq "$token" enabled.log || fail "internal token printed"
+[ -f data/hermes/plugins/growth-brain/brain/hermes_plugin.py ] || fail "plugin not installed"
+cmp data/brain/redaction.yaml data/hermes/plugins/growth-brain/brain/redaction.yaml
+
+# Seed real Markdown, git history, queue and DB state. All provider calls remain stubbed.
+PYTHONPATH=apps/brain python3 - <<'PY'
+from pathlib import Path
+from brain.store import Store
+from brain.wiki import apply
+store = Store(Path('data/brain'))
+source = store.capture('1', 'note', 'fixture fact', None, False)
+apply({'summary': 'fixture', 'pages': [{'slug': 'fixture', 'title': 'Fixture', 'aliases': [],
+       'sources': [source], 'markdown': f'fixture fact [^{source}]', 'contradictions': []}]}, store, source)
+store.snapshot('2026-12-19')
+store.close()
+PY
+bash ./deploy.sh hermes backup > backup.log
+archive="$(find backups -name 'hermes-*.tar.gz' | head -1)"
+[ "$(stat -c '%a' "$archive")" = 600 ] || fail "archive not private"
+mkdir restored
+tar xzf "$archive" -C restored
+PYTHONPATH=apps/brain python3 - <<'PY'
+from pathlib import Path
+from brain.store import Store
+store = Store(Path('restored/data/brain'))
+assert len(store.pages()) == 1
+assert 'fixture fact' in store.path('wiki/fixture.md').read_text()
+assert store.db.execute('SELECT count(*) FROM sources').fetchone()[0] == 1
+assert store.db.execute('SELECT count(*) FROM jobs').fetchone()[0] == 1
+assert store.db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+assert 'distill' in store.git('log', '--format=%s')
+store.rebuild()
+store.close()
+PY
+
+# The updater's failed canary must restore brain state as well as Hermes state.
+printf 'original-brain-state\n' > data/brain/state.txt
+printf 'sha256:old\n' > "$DOCKER_STATE/container_image"
+printf 'sha256:old\n' > "$DOCKER_STATE/tag_id"
+printf 'sha256:new\n' > "$DOCKER_STATE/pull_id"
+printf 'restarting\n' > "$DOCKER_STATE/status"
+touch "$DOCKER_STATE/corrupt_on_up"
+update_rc=0
+UPDATE_CANARY_WAIT=0 bash scripts/selfupdate.sh hermes > update.log 2>&1 || update_rc=$?
+assert_eq 4 "$update_rc" '(brain update must roll back after failed canary)'
+assert_eq original-brain-state "$(cat data/brain/state.txt)" '(rollback restores brain data)'
+preupdate="$(find backups -name '*-preupdate.tar.gz' | head -1)"
+[ "$(stat -c '%a' "$preupdate")" = 600 ] || fail 'pre-update archive not private'
+tar tzf "$preupdate" | grep -q '^data/brain/brain.db$' || fail 'pre-update archive omitted brain DB'
+
+# No brain host port; vault only appears in the sidecar service.
+python3 - <<'PY'
+import yaml
+services = yaml.safe_load(open('docker-compose.hermes.yml'))['services']
+assert 'ports' not in services['brain']
+assert services['brain']['profiles'] == ['brain']
+assert not any('brain' in v for v in services['hermes']['volumes'])
+PY
+echo '   Brain integration and backup/restore ok'
