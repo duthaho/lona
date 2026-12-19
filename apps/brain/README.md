@@ -64,6 +64,10 @@ uncited claims, HTML, Markdown links, schemes, `www.` and `://` in model prose a
 Domain-like tokens (including `Node.js` and `v.v.`) are defanged as `Node[.]js`
 and `v[.]v.` so the answer remains readable without creating Telegram links.
 The ASCII marker survives the shared NFKC normalization before delivery.
+Every ASCII period between non-whitespace characters is defanged, including IPv4
+and unusual domain labels. Only whole numeric version tokens with up to three
+parts (such as `3.11` or `1.2.3`) are exempt. Scheme syntax is rejected generically
+with `\b[a-z][a-z0-9+.-]*:(?=\S)`; normal labels such as `Lưu ý: ` remain valid.
 Code appends actual page slugs and only the URLs from cited source metadata.
 Telegram uses plain text and disables web previews. A valid citation establishes
 provenance; automated validation cannot prove that every claim follows from its source.

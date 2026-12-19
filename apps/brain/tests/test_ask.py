@@ -146,6 +146,9 @@ class AskTests(unittest.TestCase):
             "://attacker.example",
             "custom+scheme://attacker.example",
             "javascript:alert(1)",
+            "tg:resolve",
+            "sms:123",
+            "custom+scheme:value",
             "data:text/html,secret",
             "file:///etc/passwd",
             "[click](https://attacker.example)",
@@ -169,10 +172,20 @@ class AskTests(unittest.TestCase):
             ("Dùng ASP.NET Core.", "Dùng ASP[.]NET Core."),
             ("Ví dụ: e.g. caching.", "Ví dụ: e[.]g. caching."),
             ("Python 3.11 hỗ trợ TaskGroup.", "Python 3.11 hỗ trợ TaskGroup."),
+            ("Phiên bản 1.2.3 và 3.11", "Phiên bản 1.2.3 và 3.11"),
+            ("Lưu ý: đọc kỹ source.", "Lưu ý: đọc kỹ source."),
+            ("Note: caching matters.", "Note: caching matters."),
             ("evil.com", "evil[.]com"),
             ("attacker.example", "attacker[.]example"),
             ("例子.中国", "例子[.]中国"),
             ("a.evil.com/path?q=secret", "a[.]evil[.]com/path?q=secret"),
+            ("8.8.8.8", "8[.]8[.]8[.]8"),
+            ("192.168.1.1/x", "192[.]168[.]1[.]1/x"),
+            ("evil~.com/x", "evil~[.]com/x"),
+            ("evil\u200c.com/x", "evil\u200c[.]com/x"),
+            ("evil\u200d.com/x", "evil\u200d[.]com/x"),
+            ("1.2.3/x", "1[.]2[.]3/x"),
+            ("a.1.2.3", "a[.]1[.]2[.]3"),
         ]:
             with self.subTest(text=text):
                 result = {"claims": [{"text": text, "source_ids": [source_id]}]}
@@ -209,6 +222,28 @@ class AskTests(unittest.TestCase):
             ).fetchone()[0],
             "done",
         )
+
+    def test_ipv4_and_unusual_labels_stay_defanged_through_delivery(self):
+        source_id = self.seed("https://example.org/retrieval")
+        for message_id, text, expected in [
+            ("1", "8.8.8.8", "8[.]8[.]8[.]8"),
+            ("2", "192.168.1.1/x", "192[.]168[.]1[.]1/x"),
+            ("3", "evil~.com/x", "evil~[.]com/x"),
+            ("4", "evil\u200c.com/x", "evil\u200c[.]com/x"),
+        ]:
+            with self.subTest(text=text):
+                self.output = {"claims": [{"text": text, "source_ids": [source_id]}]}
+                self.run_ask(message_id=message_id)
+                self.assertIn(expected, self.sent[-1])
+                self.assertNotIn(text, self.sent[-1])
+                self.assertIn("https://example.org/retrieval", self.sent[-1])
+                self.assertEqual(self.store.clean(self.sent[-1]), self.sent[-1])
+                self.assertEqual(
+                    self.store.db.execute(
+                        "SELECT text FROM deliveries WHERE id=?", (f"ask:{message_id}",)
+                    ).fetchone()[0],
+                    self.sent[-1],
+                )
 
     def test_injection_is_delimited_data_no_tools_and_bad_output_not_delivered(self):
         source_id = self.seed()

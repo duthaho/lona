@@ -90,16 +90,22 @@ def render(result, corpus, store):
         # URLs are appended only from cited source metadata. Reject active link syntax
         # before defanging domain-like prose, including abbreviations and product names.
         if store.clean(text) != text or re.search(
-            r"[<>\[\]`\x00-\x1f]|://|(?:javascript|data|file|mailto|tel):|www\.",
+            r"[<>\[\]`\x00-\x1f]|://|\b[a-z][a-z0-9+.-]*:(?=\S)|www\.",
             text,
             re.IGNORECASE,
         ):
             raise BrainError("unsafe_ask_output")
         # ONE DOT LEADER normalizes back to '.' in the shared NFKC redactor.
         # ASCII [.] stays inert through persistence, final scanning and delivery.
+        # Exempt only whole numeric version tokens of at most three components;
+        # IPv4 and unusual domain labels must not bypass defanging.
         text = re.sub(
-            r"(?:[^\W_][\w-]*\.)+[^\W\d_][\w-]*",
-            lambda match: match[0].replace(".", "[.]"),
+            r"\S+",
+            lambda match: (
+                match[0]
+                if re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", match[0])
+                else re.sub(r"(?<=\S)\.(?=\S)", "[.]", match[0])
+            ),
             text,
         )
         lines.append(text + " " + " ".join(f"[{ref}]" for ref in sorted(refs)))
