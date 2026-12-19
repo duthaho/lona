@@ -669,6 +669,91 @@ class Case(unittest.TestCase):
             self.store.db.execute("SELECT COUNT(*) FROM page_sources").fetchone()[0], 1
         )
 
+    def test_contradictory_capture_updates_page_and_notifies_owner(self):
+        first = self.service.inbound(inbound(text="note: Retries are safe."))[
+            "source_id"
+        ]
+        self.service.tick()
+        second = self.service.inbound(
+            inbound(
+                "2", "learned: Retrying a non-idempotent operation can duplicate it."
+            )
+        )["source_id"]
+
+        def transport(payload, _key):
+            corpus = json.loads(payload["messages"][1]["content"])
+            self.assertEqual(corpus["source_id"], second)
+            self.assertEqual(len(corpus["pages"]), 1)
+            result = distill(
+                second,
+                sources=[first, second],
+                markdown=(
+                    f"The earlier source says retries are safe. [^{first}]\n\n"
+                    f"The new source warns that retries can duplicate operations. [^{second}]"
+                ),
+                contradictions=[
+                    {
+                        "source_a": first,
+                        "source_b": second,
+                        "statement": "The sources disagree about retry safety.",
+                    }
+                ],
+            )
+            return {
+                "usage": {"cost": 0},
+                "choices": [{"message": {"content": json.dumps(result)}}],
+            }
+
+        self.llm.transport = transport
+        self.service.tick()
+        self.assertEqual(self.store.source(second)["status"], "distilled")
+        self.assertEqual(len(self.store.pages()), 1)
+        page = self.store.path("wiki/retrieval.md").read_text()
+        for source in (first, second):
+            self.assertIn(f"[^{source}]", page)
+        self.assertIn("The sources disagree about retry safety.", page)
+        self.assertIn("mâu thuẫn", self.sent[-1])
+        self.assertIn("retrieval", self.sent[-1])
+
+    def test_disabled_serve_preserves_existing_data_and_starts_no_work(self):
+        from brain.__main__ import main
+
+        self.service.inbound(inbound())
+        self.store.snapshot("2026-12-19")
+        before = {
+            str(path.relative_to(self.root)): path.read_bytes()
+            for path in self.root.rglob("*")
+            if path.is_file()
+        }
+        original_umask = os.umask(0o077)
+        try:
+            for flag in (None, "false"):
+                env = dict(ENV)
+                if flag is None:
+                    env.pop("GROWTH_BRAIN_ENABLED")
+                else:
+                    env["GROWTH_BRAIN_ENABLED"] = flag
+                with (
+                    self.subTest(flag=flag),
+                    patch.dict(os.environ, env, clear=True),
+                    patch("sys.argv", ["brain", "serve", "--data-dir", str(self.root)]),
+                    patch("brain.__main__.Store") as open_store,
+                    patch("brain.__main__.server") as listener,
+                    patch("brain.__main__.threading.Thread") as worker,
+                ):
+                    main()
+                    open_store.assert_not_called()
+                    listener.assert_not_called()
+                    worker.assert_not_called()
+                after = {
+                    str(path.relative_to(self.root)): path.read_bytes()
+                    for path in self.root.rglob("*")
+                    if path.is_file()
+                }
+                self.assertEqual(after, before)
+        finally:
+            os.umask(original_umask)
+
     def test_schema_path_citation_drift_and_injection_rejections(self):
         source = self.service.inbound(inbound())["source_id"]
         apply(distill(source), self.store, source)
