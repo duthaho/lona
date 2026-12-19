@@ -142,9 +142,9 @@ class AskTests(unittest.TestCase):
         for text in [
             "https://attacker.example/leak?secret=brain",
             "https://example.org/retrieval",  # URLs are added only by code.
-            "attacker.example",
             "www.attacker.example",
-            "例子.中国",
+            "://attacker.example",
+            "custom+scheme://attacker.example",
             "javascript:alert(1)",
             "data:text/html,secret",
             "file:///etc/passwd",
@@ -156,6 +156,59 @@ class AskTests(unittest.TestCase):
             output = {"claims": [{"text": text, "source_ids": [source_id]}]}
             with self.subTest(text=text), self.assertRaises(BrainError):
                 ask.render(output, corpus, self.store)
+
+    def test_domain_like_prose_is_defanged_without_losing_answer_or_citations(self):
+        source_id = self.seed("https://example.org/retrieval")
+        corpus = ask.retrieve(self.store, "retrieval")
+        for text, expected in [
+            (
+                "Bạn đã học về Docker, Kubernetes, v.v.",
+                "Bạn đã học về Docker, Kubernetes, v[.]v.",
+            ),
+            ("Bạn đã học Node.js với Express.", "Bạn đã học Node[.]js với Express."),
+            ("Dùng ASP.NET Core.", "Dùng ASP[.]NET Core."),
+            ("Ví dụ: e.g. caching.", "Ví dụ: e[.]g. caching."),
+            ("Python 3.11 hỗ trợ TaskGroup.", "Python 3.11 hỗ trợ TaskGroup."),
+            ("evil.com", "evil[.]com"),
+            ("attacker.example", "attacker[.]example"),
+            ("例子.中国", "例子[.]中国"),
+            ("a.evil.com/path?q=secret", "a[.]evil[.]com/path?q=secret"),
+        ]:
+            with self.subTest(text=text):
+                result = {"claims": [{"text": text, "source_ids": [source_id]}]}
+                rendered = ask.render(result, corpus, self.store)
+                self.assertIn(expected + " [" + source_id + "]", rendered)
+                self.assertIn("Trang: retrieval", rendered)
+                self.assertIn(f"[{source_id}]: https://example.org/retrieval", rendered)
+                self.assertEqual(self.store.clean(rendered), rendered)
+
+    def test_defanged_domains_survive_worker_persistence_and_final_delivery(self):
+        source_id = self.seed("https://example.org/retrieval")
+        self.output = {
+            "claims": [
+                {
+                    "text": "Node.js, ASP.NET, v.v. evil.com",
+                    "source_ids": [source_id],
+                }
+            ]
+        }
+        self.run_ask()
+        answer = self.sent[-1]
+        self.assertIn("Node[.]js, ASP[.]NET, v[.]v. evil[.]com", answer)
+        self.assertNotIn("evil.com", answer)
+        self.assertIn("https://example.org/retrieval", answer)
+        self.assertEqual(
+            self.store.db.execute(
+                "SELECT text FROM deliveries WHERE id='ask:1'"
+            ).fetchone()[0],
+            answer,
+        )
+        self.assertEqual(
+            self.store.db.execute(
+                "SELECT status FROM jobs WHERE kind='ask'"
+            ).fetchone()[0],
+            "done",
+        )
 
     def test_injection_is_delimited_data_no_tools_and_bad_output_not_delivered(self):
         source_id = self.seed()

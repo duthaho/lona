@@ -60,7 +60,10 @@ The model follows the question's language, Vietnamese by default.
 
 The output contract is `{"claims":[{"text":"plain text","source_ids":["src_..."]}]}`,
 with at most five short claims, each citing a retrieved source. Unknown citations,
-uncited claims, HTML, Markdown links, domains and URLs in model prose are rejected.
+uncited claims, HTML, Markdown links, schemes, `www.` and `://` in model prose are rejected.
+Domain-like tokens (including `Node.js` and `v.v.`) are defanged as `Node[.]js`
+and `v[.]v.` so the answer remains readable without creating Telegram links.
+The ASCII marker survives the shared NFKC normalization before delivery.
 Code appends actual page slugs and only the URLs from cited source metadata.
 Telegram uses plain text and disables web previews. A valid citation establishes
 provenance; automated validation cannot prove that every claim follows from its source.

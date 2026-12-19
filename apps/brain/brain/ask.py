@@ -87,14 +87,21 @@ def render(result, corpus, store):
         if not refs <= known.keys():
             raise BrainError("invented_ask_citation")
         text = claim["text"].strip()
-        # Model prose is link-free; all URLs are appended deterministically from cited
-        # source metadata. Reject even bare/Unicode domains (Telegram auto-links them).
+        # URLs are appended only from cited source metadata. Reject active link syntax
+        # before defanging domain-like prose, including abbreviations and product names.
         if store.clean(text) != text or re.search(
-            r"[<>\[\]`\x00-\x1f]|[a-z][a-z0-9+.-]*://|(?:javascript|data|file|mailto|tel):|www\.|(?:[^\W_][\w-]*\.)+[^\W\d_][\w-]*",
+            r"[<>\[\]`\x00-\x1f]|://|(?:javascript|data|file|mailto|tel):|www\.",
             text,
             re.IGNORECASE,
         ):
             raise BrainError("unsafe_ask_output")
+        # ONE DOT LEADER normalizes back to '.' in the shared NFKC redactor.
+        # ASCII [.] stays inert through persistence, final scanning and delivery.
+        text = re.sub(
+            r"(?:[^\W_][\w-]*\.)+[^\W\d_][\w-]*",
+            lambda match: match[0].replace(".", "[.]"),
+            text,
+        )
         lines.append(text + " " + " ".join(f"[{ref}]" for ref in sorted(refs)))
         cited.update(refs)
     # Use trusted slugs, not model-supplied labels or URLs, for page citations.

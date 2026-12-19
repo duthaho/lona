@@ -144,7 +144,7 @@ class Service:
             kind, url = "note", None
             cleaned = cleaned.split(":", 1)[1].strip()
         else:
-            if re.match(r"(?i)^(ask:|evidence:|[✅❌]\s)", cleaned):
+            if re.match(r"(?i)^(evidence:|[✅❌]\s)", cleaned):
                 with self.store.lock:
                     self.store.delivery(
                         f"unsupported:{message_id}",
