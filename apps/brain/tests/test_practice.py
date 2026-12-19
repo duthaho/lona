@@ -338,6 +338,98 @@ class PracticeTests(unittest.TestCase):
             ):
                 self.answer("5", **identity)
 
+    def test_unknown_replies_bypass_quota_even_when_brain_quota_is_full(self):
+        self.service.per_minute = self.service.per_day = 1
+        ordinary = inbound("1", "ordinary reply", reply_to_message_id=999)
+        for _ in range(3):
+            self.assertEqual(self.service.inbound(ordinary), {"accepted": False})
+        self.assertEqual(
+            self.store.db.execute(
+                "SELECT COUNT(*) FROM inbound_rate_events"
+            ).fetchone()[0],
+            0,
+        )
+        self.service.inbound(inbound("2", "/b status"))
+        self.assertEqual(self.service.inbound(ordinary), {"accepted": False})
+        with self.assertRaisesRegex(BrainError, "rate_limited"):
+            self.service.inbound(
+                inbound("3", "note: brain capture", reply_to_message_id=999)
+            )
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM practice_receipts").fetchone()[
+                0
+            ],
+            0,
+        )
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 0
+        )
+
+    def test_reply_only_sidecar_errors_fall_through_without_modifying_event(self):
+        self.seed()
+        self.drain()
+        quiz = self.store.db.execute(
+            "SELECT tg_message_id FROM outbound_messages WHERE kind='quiz'"
+        ).fetchone()[0]
+        for reply in (999, quiz):
+            for failure in (
+                ConnectionError("down"),
+                TimeoutError("timeout"),
+                BrainError("rate_limited"),
+            ):
+                with self.subTest(reply=reply, failure=type(failure).__name__):
+                    text = "ordinary or quiz answer ghp_" + "A" * 36
+                    ev = event(text)
+                    ev.reply_to_message_id = reply
+                    hook = Hook(
+                        ENV,
+                        send=lambda *_args, failure=failure: self.raise_error(failure),
+                        check=lambda: True,
+                    )
+                    self.assertIsNone(asyncio.run(hook(ev)))
+                    self.assertEqual(ev.text, text)
+        for text in (
+            "note: capture",
+            "/b practice now",
+            "ask: question",
+            "https://example.org",
+        ):
+            ev = event(text)
+            ev.reply_to_message_id = 999
+            hook = Hook(
+                ENV,
+                send=lambda *_args: self.raise_error(ConnectionError("down")),
+                check=lambda: True,
+            )
+            self.assertEqual(asyncio.run(hook(ev))["action"], "skip")
+
+    @staticmethod
+    def raise_error(error):
+        raise error
+
+    def test_ac12_forced_early_session_again_uses_next_day_slot(self):
+        self.build(daily_cap=1)
+        self.seed()
+        self.clock = self.clock.replace(
+            hour=0
+        )  # 07:00 before the normal morning session
+        self.service.inbound(inbound("1", "/b practice now"))
+        self.drain()
+        self.output = {"grade": "again", "correct": False, "explanation": "Chưa đúng."}
+        self.answer("2")
+        self.service.tick()
+        self.clock += timedelta(days=1)
+        self.drain()
+        logs = self.store.db.execute(
+            "SELECT * FROM review_log ORDER BY rowid"
+        ).fetchall()
+        self.assertEqual(len(logs), 2)
+        self.assertLessEqual(
+            datetime.fromisoformat(logs[1]["asked_at"])
+            - datetime.fromisoformat(logs[0]["answered_at"]),
+            timedelta(hours=24),
+        )
+
     def test_ac21_grade_budget_pause_resume_no_duplicate_monthly_notice(self):
         self.seed()
         self.drain()

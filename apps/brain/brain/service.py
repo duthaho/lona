@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from . import wiki
 from .fetch import fetch
 from .llm import BudgetExhausted
+from .routing import explicit_brain_input
 from .security import BrainError, is_owner
 from .store import now
 
@@ -102,10 +103,17 @@ class Service:
             or not isinstance(data.get("redacted", False), bool)
         ):
             raise BrainError("invalid_inbound")
-        self.store.admit_inbound(self.clock(), self.per_minute, self.per_day)
         removals = {}
         cleaned = self.store.clean(text, redactions=removals)
         redacted = bool(removals) or data.get("redacted", False)
+        reply_id = data.get("reply_to_message_id")
+        if (
+            reply_id is not None
+            and not explicit_brain_input(cleaned, voice=data.get("kind") == "voice")
+            and (not self.practice or not self.practice.reply_log_id(reply_id))
+        ):
+            return {"accepted": False}
+        self.store.admit_inbound(self.clock(), self.per_minute, self.per_day)
         if self.practice and self.practice.inbound(data, cleaned, redacted):
             return {"accepted": True}
         if cleaned.startswith("/b"):

@@ -102,6 +102,21 @@ class Practice:
         )
         return job
 
+    def reply_log_id(self, reply_id):
+        if reply_id is None:
+            return None
+        if (
+            not re.fullmatch(r"[1-9][0-9]{0,18}", str(reply_id))
+            or int(reply_id) > 9_223_372_036_854_775_807
+        ):
+            raise BrainError("invalid_reply_id")
+        with self.store.lock:
+            row = self.store.db.execute(
+                "SELECT ref_id FROM outbound_messages WHERE tg_message_id=? AND kind='quiz'",
+                (int(reply_id),),
+            ).fetchone()
+        return row[0] if row else None
+
     def inbound(self, data, text, redacted):
         """Called only after the service's owner, input and redaction gates."""
         command = re.fullmatch(r"/b practice (pause|resume|now)", text)
@@ -110,17 +125,7 @@ class Practice:
         with self.store.transaction() as db:
             log_id = explicit[1] if explicit else None
             if not log_id and reply_id is not None:
-                if (
-                    not re.fullmatch(r"[1-9][0-9]{0,18}", str(reply_id))
-                    or int(reply_id) > 9_223_372_036_854_775_807
-                ):
-                    raise BrainError("invalid_reply_id")
-                row = db.execute(
-                    "SELECT ref_id FROM outbound_messages WHERE tg_message_id=? AND kind='quiz'",
-                    (int(reply_id),),
-                ).fetchone()
-                if row:
-                    log_id = row[0]
+                log_id = self.reply_log_id(reply_id)
             if not command and not log_id:
                 return False
             answer = explicit[2] if explicit else text

@@ -16,7 +16,7 @@ before starting the gateway. Never share its value.
 `GROWTH_BRAIN_INBOUND_PER_MINUTE` defaults to 20 and
 `GROWTH_BRAIN_INBOUND_PER_DAY` to 300; both must be positive integers.
 The sidecar enforces one global owner quota over rolling 60-second/24-hour windows
-in SQLite, shared across requests and retained over restarts. Valid owner requests,
+in SQLite, shared across requests and retained over restarts. Valid owner brain requests,
 including retries and commands, consume quota before capture/job writes. Invalid
 authentication or owner identity does not consume it. Exceeding either limit returns
 HTTP 429 `rate_limited` and creates no source, job or vault commit.
@@ -31,8 +31,9 @@ saved. The consumed voice file in Hermes' audio cache is removed after processin
 The sender and private chat ids must equal the owner. Groups, topics, edits and
 other allowed users cannot access brain. The hook registers no tools and has no
 vault mount. Missing hooks or changed signatures disable it safely. An unavailable
-sidecar consumes brain input and asks the owner to retry; it never falls through
-into Hermes' main agent/session. Ordinary Lona traffic is unchanged.
+sidecar consumes explicit brain input (commands, prefixes, URLs and voice) and asks
+the owner to retry. Reply-only text uses the fallback described below. Ordinary
+Lona traffic is unchanged.
 
 `GROWTH_BRAIN_MODEL_DISTILL` overrides Hermes' default model; otherwise the main
 OpenRouter model and fallback come from `data/hermes/config.yaml`. The sidecar uses
@@ -134,7 +135,14 @@ OpenRouter chain. All calls use the existing no-tool client and monthly ledger.
 Reply to a quiz message, including with a voice answer, or use
 `/b answer <code> <answer>` with the code printed in that quiz. Replies are mapped
 through the returned Telegram message id. Unknown replies continue to ordinary
-Lona; non-owner/group/topic/edited messages never enter practice. Answers are
+Lona without using the brain's inbound quota, even when that quota is exhausted.
+If the sidecar is down, times out or rejects a reply-only lookup (including 429),
+the hook falls through to ordinary Lona with the original message unchanged (D6).
+This also means a quiz answer can reach Lona's main model/session without brain
+redaction when brain is unavailable; the hook cannot identify the quiz during the
+outage. Use explicit `/b answer <code> <answer>` if it must remain in the brain
+flow: explicit brain input still stops at the hook on sidecar failure.
+Non-owner/group/topic/edited messages never enter practice. Answers are
 redacted before durable storage or LLM requests, with a rotation notice if needed.
 Grading returns `again`, `hard`, `good` or `easy`, a one-line explanation and the
 saved reference answer. Malformed grades, contradictory correctness flags and
@@ -153,8 +161,9 @@ Pause, downtime, uncertain Telegram delivery or reducing the cap can delay deliv
 `/b practice pause` stops quiz/reminder dispatch, retaining data; `/b practice resume`
 continues. `/b practice now` requests a session immediately and retries failed item
 generation, while respecting pause and the daily cap. Automatic retries of `again`
-can occur outside the morning time. Skipped questions carry over with the same
-answer code, up to the cap. One reminder is sent at most per local day at
+can occur outside the morning time, including using the next day's allowance before
+the morning session after an early `/b practice now` fills today's cap. Skipped
+questions carry over with the same answer code, up to the cap. One reminder is sent at most per local day at
 `GROWTH_BRAIN_REMINDER_TIME` (default `19:00`). Queued quiz deliveries from an older
 local date are suppressed, preventing a burst after downtime. Commands and answers
 have durable, content-bound receipts; a changed replay returns 409.

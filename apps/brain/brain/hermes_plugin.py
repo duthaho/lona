@@ -7,10 +7,10 @@ import inspect
 import json
 import logging
 import os
-import re
 import urllib.request
 from pathlib import Path
 
+from .routing import explicit_brain_input
 from .security import BrainError, is_owner, owner_id, redact
 
 logger = logging.getLogger("growth_brain")
@@ -71,6 +71,7 @@ class Hook:
             return None
         source = event.source
         consumed = False
+        reply_only = False
         try:
             payload = {
                 "platform": source.platform.value,
@@ -86,15 +87,9 @@ class Hook:
                 return None
             text = event.text or ""
             voice = getattr(event.message_type, "value", "") == "voice"
-            if not (
-                voice
-                or payload["reply_to_message_id"] is not None
-                or re.fullmatch(r"https?://\S+", text.strip(), re.IGNORECASE)
-                or re.match(
-                    r"(?i)^(note:|learned:|ask:|evidence:|/b(?:\s|$)|[✅❌]\s+)",
-                    text.strip(),
-                )
-            ):
+            explicit = explicit_brain_input(text, voice=voice)
+            reply_only = not explicit and payload["reply_to_message_id"] is not None
+            if not explicit and not reply_only:
                 return None
             consumed = True
             removals = {}
@@ -150,6 +145,10 @@ class Hook:
                 if isinstance(result, dict) and result.get("accepted") is False:
                     return None
             except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
+                # Preserve ordinary Lona replies when lookup is unavailable (D6).
+                # A quiz answer can also fall through; the README records this tradeoff.
+                if reply_only:
+                    return None
                 # A failed capture must never fall through into the main agent/session.
                 logger.warning("Growth Brain capture unavailable")
                 try:
@@ -162,6 +161,8 @@ class Hook:
                     logger.warning("Growth Brain error delivery failed")
             return {"action": "skip", "reason": "growth_brain"}
         except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
+            if reply_only:
+                return None
             if consumed:
                 logger.warning("Growth Brain capture failed before acknowledgement")
                 return {"action": "skip", "reason": "growth_brain"}
