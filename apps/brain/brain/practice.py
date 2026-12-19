@@ -143,6 +143,10 @@ class Practice:
                 action = command[1]
                 if action == "now":
                     db.execute(
+                        "INSERT INTO settings VALUES ('practice_now_date',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (self.clock().astimezone(self.tz).date().isoformat(),),
+                    )
+                    db.execute(
                         "UPDATE jobs SET status='queued',last_error=NULL WHERE status='failed' AND kind='gen_items'"
                     )
                 if action != "now":
@@ -196,7 +200,14 @@ class Practice:
             ).fetchone()
             ids = json.loads(session["item_ids_json"]) if session else []
             remaining = max(0, self.cap - len(ids))
-            morning = force or local.time().replace(tzinfo=None) >= self.practice_time
+            requested = db.execute(
+                "SELECT value FROM settings WHERE key='practice_now_date'"
+            ).fetchone()
+            morning = (
+                force
+                or bool(requested and requested[0] == day)
+                or local.time().replace(tzinfo=None) >= self.practice_time
+            )
             if morning and remaining:
                 start = (
                     datetime.combine(local.date(), time.min, self.tz)

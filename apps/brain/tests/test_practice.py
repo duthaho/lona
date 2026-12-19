@@ -158,6 +158,19 @@ class PracticeTests(unittest.TestCase):
             len([s for s in self.sent if s.startswith("Practice:")]), 3
         )
 
+    def test_now_before_morning_generates_and_dispatches_after_async_job(self):
+        self.seed(2)
+        self.clock -= timedelta(hours=1)
+        self.service.inbound(inbound("1", "/b practice now"))
+        self.drain()
+        self.assertEqual(len([s for s in self.sent if s.startswith("Practice:")]), 2)
+        self.service.inbound(inbound("1", "/b practice now"))
+        self.drain()
+        self.assertEqual(len([s for s in self.sent if s.startswith("Practice:")]), 2)
+        self.clock += timedelta(days=1)
+        self.drain()
+        self.assertEqual(len([s for s in self.sent if s.startswith("Practice:")]), 2)
+
     def test_ac12_all_ratings_match_real_fsrs_and_persist(self):
         self.seed()
         self.drain()
