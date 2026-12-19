@@ -229,6 +229,61 @@ class SkillsCase(SkillFixture):
         self.assertEqual(INPUT_ERRORS["unknown_or_ambiguous_skill"], reply)
         self.assertEqual([], self.confirmed())
 
+    def test_manual_evidence_restore_keeps_identity_and_requires_new_message(self):
+        self.onboard()
+        command = "evidence: https://example.com/post Retrieval"
+        self.send(command)
+        old_message_id = str(self.ident)
+        original = dict(self.confirmed()[0])
+        self.send("/b evidence rm " + original["id"])
+        self.service.inbound(inbound(old_message_id, command))
+        self.assertEqual([], self.confirmed())
+        self.send(command)
+        self.service.inbound(inbound(str(self.ident), command))
+        restored = dict(self.confirmed()[0])
+        self.assertEqual(original["id"], restored["id"])
+        for field in ("url", "origin", "external_key", "occurred_at", "proposed_at"):
+            self.assertEqual(original[field], restored[field])
+        self.assertEqual(
+            1, self.store.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+        )
+        self.llm.call.assert_not_called()
+
+    def test_reonboarding_preserves_skill_metadata_and_evidence_history(self):
+        self.onboard()
+        self.send("evidence: https://example.com/design Retrieval")
+        evidence = dict(self.confirmed()[0])
+        self.send("/b skill level Retrieval 4")
+        self.send('/b skill rename Retrieval "Knowledge Retrieval"')
+        original = dict(self.skills.skill("sk_retrieval"))
+        source = self.store.capture("800", "note", "RAG", None, False)
+        self.skills.distilled(source, "RAG")
+        pending_code = self.code()
+        for skill in self.skills.active():
+            self.send("/b skill rm " + skill["id"])
+        self.send("/b onboard")
+        draft = self.store.db.execute(
+            "SELECT text FROM deliveries WHERE id=?", (f"command:{self.ident}",)
+        ).fetchone()[0]
+        self.assertIn("Knowledge Retrieval: 4/5", draft)
+        self.send("✅ " + self.code())
+        restored = dict(self.skills.skill("sk_retrieval"))
+        self.assertEqual(8, len(self.skills.active()))
+        for field in (
+            "id",
+            "parent_id",
+            "name",
+            "description",
+            "track",
+            "level",
+            "target_level",
+            "created_at",
+        ):
+            self.assertEqual(original[field], restored[field])
+        self.assertEqual(evidence, dict(self.confirmed()[0]))
+        self.send("✅ " + pending_code)
+        self.assertEqual(2, len(self.confirmed()))
+
     def test_input_errors_are_delivered_once_and_receipted(self):
         self.onboard()
         with self.store.transaction():
@@ -512,6 +567,26 @@ class GitHubCase(SkillFixture):
             0,
             self.store.db.execute(
                 "SELECT COUNT(*) FROM deliveries WHERE id LIKE 'proposal:%'"
+            ).fetchone()[0],
+        )
+
+    def test_removed_github_evidence_is_not_automatically_recreated(self):
+        self.onboard()
+        poller = GitHubPoller(self.skills, self.github, self.clock)
+        poller.tick()
+        self.send("✅ " + self.code())
+        ident = self.confirmed()[0]["id"]
+        self.send("/b evidence rm " + ident)
+        self.clock.return_value += 6 * 3600
+        poller.tick()
+        self.assertEqual([], self.confirmed())
+        self.assertEqual(
+            1, self.store.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+        )
+        self.assertEqual(
+            "removed",
+            self.store.db.execute(
+                "SELECT status FROM evidence WHERE id=?", (ident,)
             ).fetchone()[0],
         )
 

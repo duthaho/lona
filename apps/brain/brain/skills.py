@@ -174,6 +174,21 @@ class Skills:
         if row["kind"] == "onboard":
             if accept and not self.active():
                 for item in json.loads(row["payload_json"])["skills"]:
+                    previous = self.store.db.execute(
+                        "SELECT name FROM skills WHERE id=? AND status='removed'",
+                        (item["id"],),
+                    ).fetchone()
+                    if previous:
+                        if self.store.db.execute(
+                            "SELECT 1 FROM skills WHERE name=? COLLATE NOCASE AND status='active'",
+                            (previous["name"],),
+                        ).fetchone():
+                            raise BrainError("duplicate_skill")
+                        self.store.db.execute(
+                            "UPDATE skills SET status='active',updated_at=? WHERE id=?",
+                            (now(), item["id"]),
+                        )
+                        continue
                     self.add(
                         item["id"],
                         item["name"],
@@ -324,6 +339,25 @@ class Skills:
                 response = self.view()
             else:
                 payload = yaml.safe_load(self.template.read_text())
+                # The draft must describe the retained skills that acceptance restores.
+                for item in payload["skills"]:
+                    previous = self.store.db.execute(
+                        "SELECT * FROM skills WHERE id=? AND status='removed'",
+                        (item["id"],),
+                    ).fetchone()
+                    if previous:
+                        item.update(
+                            {
+                                field: previous[field]
+                                for field in (
+                                    "name",
+                                    "description",
+                                    "track",
+                                    "level",
+                                    "target_level",
+                                )
+                            }
+                        )
                 code = self.nonce("onboard", payload=payload)
                 response = (
                     "Skill Map khởi đầu:\n"
@@ -340,10 +374,16 @@ class Skills:
         elif parts[0] == "evidence:" and len(parts) >= 3:
             url, skill = self.url(parts[1]), self.skill(" ".join(parts[2:]))
             key = "manual:" + hashlib.sha256(url.encode()).hexdigest()
-            if not self.store.db.execute(
-                "SELECT 1 FROM evidence WHERE external_key=? AND skill_id=?",
+            previous = self.store.db.execute(
+                "SELECT id,status FROM evidence WHERE external_key=? AND skill_id=?",
                 (key, skill["id"]),
-            ).fetchone():
+            ).fetchone()
+            if previous and previous["status"] == "removed":
+                self.store.db.execute(
+                    "UPDATE evidence SET status='confirmed',decided_at=? WHERE id=?",
+                    (now(), previous["id"]),
+                )
+            elif not previous:
                 self.store.db.execute(
                     "INSERT INTO evidence(id,skill_id,kind,url,external_key,origin,status,occurred_at,proposed_at,decided_at) "
                     "VALUES(?,?,'other',?,?,'manual','confirmed',?,?,?)",

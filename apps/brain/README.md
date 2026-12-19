@@ -68,6 +68,12 @@ Manual evidence is recorded immediately because the command is the owner's
 explicit decision. Only HTTP(S) URLs without credentials/secrets are accepted;
 adding evidence does not fetch that URL. `/b evidence` lists confirmed link ids
 for move/remove. Removing a skill hides it and retains its evidence history.
+Sending the same manual `evidence:` command as a new message restores its removed
+link with the original evidence id and artifact metadata. Replaying the old message
+does not restore it, and automatic proposals remain suppressed after removal.
+If all skills are removed, `/b onboard` can restore the starter skill rows in place;
+the draft shows retained names/levels, and acceptance preserves their evidence
+history, ids and previous customizations.
 
 Invalid skill/evidence commands queue a short, fixed explanation for the owner
 (for example, unknown/ambiguous skill, invalid URL, duplicate name or level outside
