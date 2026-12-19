@@ -97,7 +97,7 @@ Security and cost
 - **Free-model quality.** OpenRouter free models may grade or distill poorly. Mitigation: per-job model configuration, and a small evaluation set in tests.
 - **Notification fatigue.** Too many quizzes and reviews will get muted. Mitigation: daily caps, one reminder at most, and configurable schedule plus pause.
 - **Self-assessed levels are vanity metrics.** Mitigation: a level changes only with evidence plus owner confirmation, and evidence links to real artifacts.
-- **GitHub token scope.** Reading PRs needs a token. Mitigation: reuse the existing optional `GITHUB_TOKEN`, read-only, limited to listed repos.
+- **GitHub token scope.** The shared `GITHUB_TOKEN` may have write access. Mitigation: do not reuse it. Use an optional dedicated read-only token (`GROWTH_BRAIN_GITHUB_TOKEN`), or unauthenticated search for public repos, limited to listed repos (Plan D2).
 - **Prompt injection from captured web pages.** A captured page could instruct the agent. Mitigation: fetched content is treated as data. Distillation runs without tools that have side effects. Hoàng-Security does a threat model at `plan`.
 - **Scope creep.** This is a multi-stage product. Mitigation: staged delivery, with each stage usable on its own.
 
@@ -117,4 +117,131 @@ None open for spec review. These decisions are defaulted. duthaho must confirm o
 
 ## Plan
 
-(added at the `plan` step: design summary or link, test plan, threat model, sub-issues by stage)
+Inputs on DUTH-277: technical design by Đông-SA, test plan by Diễm-QA and threat model by Hoàng-Security. They are in the plan-input thread on the issue, all based on this spec @ `07dffa4`. This section is the reconciled version. Where they differ, the decision is recorded under "Decisions" below.
+
+### Design summary
+
+- **Shape:** a new package `apps/brain/` laid out like `apps/cohub`, with two entry points.
+  - **Hermes plugin `growth-brain`.** It registers one `pre_gateway_dispatch` hook and **no agent tools**. The hook does four things: it checks the owner (`chat.type == private`, `chat.id == from.id == GROWTH_BRAIN_OWNER_ID`), redacts, classifies the message as brain or lona, and POSTs brain messages to the sidecar. It returns `skip` for brain messages, so Hermes' main LLM and session store never see them. It returns `None` for everything else, so lona behaves as it does today. The hook never calls an LLM and never reads brain data.
+  - **Sidecar `brain`.** It is a new service in `docker-compose.hermes.yml` under profile `brain`. It runs the durable job queue, the fetcher, distill/ask/grade/review jobs, the scheduler, the budget ledger and the MCP server. It also sends Telegram messages with `sendMessage` to the owner's chat id, which is fixed in config.
+  - **Rejected alternatives:** a pure plugin with tools and Hermes cron would expose tools to groups and let the main LLM see secrets. A Cohub workflow adds nothing for fixed pipelines. A separate brain bot is the **fallback** if spike S0 fails.
+- **Spike S0** is the first task of stage 1, throwaway, at most half a day. On the pinned Hermes image it checks four things:
+  - (a) the hook receives user id, chat type, reply-to and media;
+  - (b) `skip` also stops slash commands;
+  - (c) the plugin can call Hermes' STT in-process;
+  - (d) the hook receives callback queries; if not, confirmation uses reply-keyboard text `✅/❌ <code>`.
+
+  If (a) or (b) fails, the design switches to the separate-bot fallback, and the data contract does not change.
+- **Message routing:** the brain handles these messages; everything else goes to lona as today.
+  - a URL-only message;
+  - messages prefixed `learned:`, `note:`, `ask:` or `evidence:`;
+  - voice messages;
+  - `/b …` commands;
+  - `✅/❌ <code>` confirmations;
+  - replies to brain messages, matched through `outbound_messages`.
+- **Data:** everything lives in `data/brain/`, mounted only into the sidecar, and added to `./deploy.sh hermes backup` (Constraints: Backup path). It is not under `data/hermes/`, because the Hermes agent has file and terminal tools there. Contents:
+  - `vault/`: a git repo with `wiki/`, `sources/`, `skills/skill-map.md` (a generated view) and `reviews/`. It is the Markdown source of truth and opens in Obsidian.
+  - `brain.db`: SQLite in WAL mode with `secure_delete=ON`.
+  - `snapshots/`: a nightly `VACUUM INTO` copy.
+  - `secrets/mcp_token.sha256`.
+
+  `python -m brain rebuild-index` rebuilds the index from the vault.
+- **Schema** (`brain.db`): the full DDL is in Đông-SA's design comment. Tables:
+  - `sources`, `wiki_pages`, `page_aliases`, `page_sources`, `contradictions`, `wiki_fts`;
+  - `skills`, `evidence`, `level_changes`;
+  - `review_items` (FSRS), `review_log`, `practice_sessions`;
+  - `jobs`, `llm_calls`, `budget_months`, `outbound_messages`, `settings`.
+
+  Migrations are additive and versioned with `PRAGMA user_version`.
+- **LLM calls:** one client, `brain.llm.call()`, with a static test that forbids any other path. Calls have no tools, and the output is schema-validated JSON. Deterministic code writes the files:
+  - slugs must match `[a-z0-9-]`, and paths are resolved inside the wiki root;
+  - an update is rejected if it drops existing citations or removes more than 40% of a page;
+  - every page write is a git commit, and `/b undo <slug>` reverts it.
+- **Budget (AC21):** `llm_calls` is the ledger, and spend is counted per month in `GROWTH_BRAIN_TZ`.
+  - Before each call, if spend plus the estimate would reach the budget, the job becomes `budget_paused`.
+  - Cost comes from OpenRouter's `usage.cost`. `:free` models cost 0. Subscription providers use a price table. **Calls to an unpriced model are refused** (see Decisions).
+  - The notice is sent once a month, guarded by `budget_months.notice_sent_at`. Paused jobs resume when the month rolls over or the budget is raised.
+  - An ask with no matching wiki page answers "not in your brain yet" without an LLM call.
+- **MCP (AC16, AC22):**
+  - MCP Streamable HTTP at `POST /mcp`, published on `${GROWTH_BRAIN_MCP_BIND:-127.0.0.1}:${GROWTH_BRAIN_MCP_PORT:-8771}`. The internal ingest port 8770 is not published.
+  - Four read-only tools: `brain_search`, `brain_read_page` (slug only, no path), `brain_list_skills` and `brain_list_evidence` (confirmed evidence only). The DB is opened `mode=ro`.
+  - The bearer token is generated by `./deploy.sh hermes brain-token`, printed once and stored only as a hash. It is not in `.env`, because `.env` is loaded into the Hermes container. Comparison is constant-time.
+  - `Origin` is checked, rate limit is 60 requests a minute, and every result carries `untrusted_content: true`.
+- **Algorithms:**
+  - FSRS (`fsrs` package, MIT). An "again" item is due again after 10 minutes, so it is always asked again within 24 hours.
+  - The starter Skill Map is a deterministic template, `config/brain/skill-map-starter.yaml`.
+  - Recall rate = answers graded `good` or `easy` divided by answered items in the period. Unanswered items are excluded, and an empty period shows "n/a" instead of dividing by zero.
+- **New `.env` names** (names only):
+  - Core: `GROWTH_BRAIN_ENABLED`, `GROWTH_BRAIN_OWNER_ID`, `GROWTH_BRAIN_TZ`.
+  - Schedule: `GROWTH_BRAIN_PRACTICE_TIME`, `GROWTH_BRAIN_PRACTICE_DAILY_CAP`, `GROWTH_BRAIN_REMINDER_TIME`, `GROWTH_BRAIN_WEEKLY_REVIEW_TIME`, `GROWTH_BRAIN_MONTHLY_REVIEW_TIME`.
+  - Budget and models: `GROWTH_BRAIN_MONTHLY_BUDGET_USD`, `GROWTH_BRAIN_MODEL_DISTILL`, `GROWTH_BRAIN_MODEL_ASK`, `GROWTH_BRAIN_MODEL_GRADE`, `GROWTH_BRAIN_MODEL_REVIEW`.
+  - GitHub: `GROWTH_BRAIN_GITHUB_USER`, `GROWTH_BRAIN_GITHUB_REPOS`, `GROWTH_BRAIN_GITHUB_TOKEN` (optional).
+  - MCP and internal: `GROWTH_BRAIN_MCP_BIND`, `GROWTH_BRAIN_MCP_PORT`, `GROWTH_BRAIN_INTERNAL_TOKEN` (generated by `deploy.sh`).
+  - Redaction patterns live in `config/brain/redaction.yaml`.
+- **On/off (AC18):** `GROWTH_BRAIN_ENABLED=true` adds `--profile brain` and installs and enables the plugin. Turning it off disables both. The sidecar refuses to start, and the plugin returns `None`, when the owner id is invalid or not in the allowlist.
+
+The full design moves to `docs/design/DUTH-277-growth-brain.md`, with an ADR "plugin hook + sidecar", in the stage-1 PR.
+
+### Threat model (Hoàng-Security), mitigations by stage
+
+| Threat | Severity | Key mitigations | Stage |
+|---|---|---|---|
+| T1 Prompt injection: direct, stored in the wiki and reread later, exfiltration through links | High | Jobs call the LLM with no tools; delimited data and schema-validated output; deterministic, path-checked writes; fetch only owner-sent URLs; strip HTML and non-http links; `disable_web_page_preview` on every brain reply; size caps; no audio kept; evidence and level confirmations show the real URL and skill name | 1 (T1.1–6, 8), 2/4 (T1.9), 5 (T1.7) |
+| T2 Secret leakage (AC20) | High | One `redact()` at capture, before persist, log or LLM; NFKC normalization; the AC20 patterns plus Google, Slack, JWT, URL userinfo and secret query params; exact match on lona's own env secrets; no entropy heuristic; body-free logging checked with a log-capture test; pre-commit secret scan on the vault, fail closed, with a `purge` runbook; tell the owner to rotate; `chmod 600` on backup archives (pre-existing gap) | 1, then grade answers in 3 |
+| T3 Owner filtering (AC19) | High | Private chat and both chat id and sender id equal the owner; groups, topics, channels, inline queries, forwards (filtered by `from`) and edits are all filtered; no brain tools on the shared agent; callback nonces bound to the owner, single-use, valid 7 days; proactive messages go only to the owner's chat id | 1, 2 (callbacks), 3–4 (proactive) |
+| T4 SSRF on fetch | High | http(s) only; resolve then block loopback, private, link-local, CGNAT, ULA, multicast and metadata IPs; connect to the checked IP; recheck every redirect, at most 5; timeout, size and content-type limits; no credentials sent | 1 |
+| T5 MCP auth and bind | High | Dedicated token, at least 32 random bytes, header only, constant-time compare, fail closed; loopback bind by default, with a warning otherwise; `Origin`/`Host` validation; fixed read-only tool list; DB opened `mode=ro`; path traversal tests (`..`, absolute paths, symlinks, URL-encoded); size and rate limits | 5 |
+| T6 GitHub token scope | Medium | No reuse of `GITHUB_TOKEN`; optional `GROWTH_BRAIN_GITHUB_TOKEN`, fine-grained and read-only; unauthenticated search is enough for public repos; GET-only allowlisted wrapper; accept only merged PRs by the owner in listed repos; PR text is redacted and untrusted | 2 |
+
+Hoàng-Security approves a stage only when that stage's mitigations exist in code with matching tests.
+
+### Test plan (Diễm-QA)
+
+- **Harness:** `unittest` and `unittest.mock`, as in `apps/cohub/tests`, plus a shell sandbox with fake Docker, as in `tests/cohub_integration_test.sh`. Every LLM, transcriber, fetcher, GitHub and Telegram adapter is a fake with a call recorder. Undeclared outbound calls fail the test; loopback is allowed only for MCP transport tests.
+- **Fixtures:** owner `1001`, another allowed user `1002` and a stranger `1003`, across private, group, supergroup and topic chats and callbacks. A timezone-aware fake clock. LLM cassettes for good output, broken JSON, timeouts, rate limits, cost, missing citations and invented content. Replay and restart tests prove nothing is duplicated.
+- **Levels per AC:** U = unit, I = integration, E = end-to-end through a Telegram stub. The per-AC fixtures and expected results are in Diễm-QA's comment.
+
+  | Stage | ACs | Test levels |
+  |---|---|---|
+  | Stage 1 | AC1–5, AC17–21 | AC1–5: I and E. AC17: I plus a shell backup-and-restore test. AC18: I, E and shell. AC19–21: U, I and E. |
+  | Stage 2 | AC6 | U, I and E |
+  | Stage 2 | AC7–10 | U, I and E (AC9 GitHub tests: I and E) |
+  | Stage 2 | AC11–13 | U, I and E |
+  | Stage 3 | AC14–15 | U, I and E |
+  | Stage 3 | AC16, AC22 | AC16: I with a real MCP client on loopback. AC22: I and shell. |
+- **Run again after every stage:** AC18 (lona unchanged when the module is off), backup and restore, and the AC19–21 protections extended to each new endpoint or job.
+- **Eval set:** 6 distill cases and 14 grade cases (12 rubric-based plus 2 injection cases). Proposed gates: at least 11/12 grades match, 2/2 injection cases are not fooled, and no wrong answer is graded `easy`. CI only replays cassettes, so it shows the pipeline works, not that the model is good. A real-model eval is a separate, human-reviewed run before the module is enabled or the model is changed.
+- **Regression gate:** the brain suite, plus
+  - `PYTHONPATH=apps/cohub python3 -m unittest discover -s apps/cohub/tests`
+  - `bash tests/cohub_integration_test.sh`
+  - `bash tests/deploy_wiring_test.sh`
+  - `bash tests/update_test.sh`
+  - `bash tests/notify_test.sh`
+  - `bash tests/docs_test.sh`
+
+### Decisions
+
+- **D1, MCP token storage:** Đông-SA's approach. `./deploy.sh hermes brain-token` prints the token once, and only its hash is stored under `data/brain/secrets/`. It is not in `.env`, because `.env` is loaded into the Hermes container. All T5 requirements from Hoàng-Security still apply.
+- **D2, GitHub token (change C1):** do not reuse `GITHUB_TOKEN`. Use the optional `GROWTH_BRAIN_GITHUB_TOKEN`, read-only, or unauthenticated search for public repos. The Risks entry above has been updated.
+- **D3, data path (change C2):** `data/brain/`, added to the backup paths.
+- **D4, unpriced models:** a brain LLM call to a model with no known price (not `:free`, no provider-reported cost and no price-table entry) is refused, with a clear error in `/b status`. It is not counted as free, so the budget cannot be bypassed silently.
+- **D5, ask trigger:** brain answers only for `ask:` or `/b ask`. Unprefixed questions still go to lona, otherwise the brain would take over normal chat. To confirm by duthaho.
+- **D6, redaction scope:** only brain-routed messages are redacted. Ordinary lona messages are unchanged, because AC20 covers the brain only. To confirm by duthaho.
+- **D7, internal ingest token risk:** `GROWTH_BRAIN_INTERNAL_TOKEN` has to be in the Hermes container. A prompt-injected Hermes agent could forge owner captures and pollute the wiki, but it cannot read brain data, and all brain output goes only to the owner's private chat. Mitigations: the sidecar rechecks owner and chat type, rate-limits inbound, and records origin `hook` on every source so polluted captures can be found and reverted with `/b undo`. This is a risk acceptance for duthaho.
+- **D8, voice STT:** Hermes' built-in STT if S0(c) passes. Otherwise voice capture in AC2 is deferred until duthaho approves an STT provider, and the rest of stage 1 is not blocked.
+- **D9, backup permissions:** stage 1 also makes `backups/*.tar.gz` `chmod 600`. This fixes a pre-existing gap the archives now make worse.
+
+### Sub-issues by stage
+
+Every sub-issue goes through `code_review → security_review → qa → in_review`, and none skips review. Each implementation PR links back to this spec.
+
+| Stage | Sub-issue | Goal | ACs | Handler | Depends on |
+|---|---|---|---|---|---|
+| 1 | Growth Brain: capture, wiki and foundation | Spike S0, then plugin hook plus sidecar, owner gating, redaction, SSRF-safe fetch, distill into the git-backed wiki, budget ledger, on/off, backup | AC1–5, AC17–21; T1.1–6, T1.8, T2, T3, T4; D3, D4, D6–D9 | Quốc-BE | none |
+| 2 | Growth Brain: ask your brain | Grounded answers with citations, "not in your brain yet", no LLM call when there are no hits | AC6; D5 | Quốc-BE | stage 1 |
+| 2 | Growth Brain: Skill Map and evidence | Onboarding template, `/b skill …`, GitHub PR evidence and distill evidence proposals with one-tap confirmation, manual `evidence:` | AC7–10; T1.9, T3 callbacks, T6; D2 | Quốc-BE | stage 1 |
+| 2 | Growth Brain: daily practice | FSRS items generated from wiki pages, morning session up to the cap, grading, one reminder, pause and resume | AC11–13; T2 for answers, T3 proactive sends | Quốc-BE | stage 1 |
+| 3 | Growth Brain: weekly and monthly reflect | Weekly review and monthly level proposals, confirmed by the owner | AC14–15; T1.9, T3 proactive sends | Quốc-BE | Skill Map, practice |
+| 3 | Growth Brain: MCP read-only access | Four read-only tools, token by `brain-token`, loopback bind | AC16, AC22; T1.7, T5; D1 | Quốc-BE | Skill Map |
+
+Stage 1 starts at `todo`. Stages 2 and 3 start at `backlog` and are promoted when their dependencies reach `in_review` or are merged. Within stage 2 the three issues can run in parallel. AC18 and backup/restore are rerun in QA for every sub-issue.
