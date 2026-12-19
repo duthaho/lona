@@ -103,7 +103,7 @@ reconciliation even though captures remain durable.
 
 ## Operations and verification
 
-Opt-in deploy generates the internal token, installs/enables the plugin, seeds
+Opt-in deploy generates the internal token, enables the plugin before gateway startup, seeds
 shared redaction config and starts the brain profile. Disabling the flag disables
 the plugin/stops the sidecar, retaining data. Nightly consistent DB snapshots and
 explicit backups include the separate vault; tar archives are mode `600`. The

@@ -8,7 +8,8 @@ evidence, practice, reflection and MCP belong to subsequent issues.
 
 Set `GROWTH_BRAIN_ENABLED=true` and `GROWTH_BRAIN_OWNER_ID` to one positive numeric
 Telegram id already in `TELEGRAM_ALLOWED_USERS`, then run `./deploy.sh hermes up`.
-Deploy generates `GROWTH_BRAIN_INTERNAL_TOKEN` if absent. Never share its value.
+Deploy generates `GROWTH_BRAIN_INTERNAL_TOKEN` if absent and enables the plugin
+before starting the gateway. Never share its value.
 `GROWTH_BRAIN_TZ` defaults to `Asia/Ho_Chi_Minh` and
 `GROWTH_BRAIN_MONTHLY_BUDGET_USD` to 10.
 

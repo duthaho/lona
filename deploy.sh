@@ -226,10 +226,10 @@ seed_brain() {
 sync_brain_plugin() {
   [ "$PLATFORM" = hermes ] || return 0
   if [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ]; then
-    dc exec -T hermes hermes plugins enable growth-brain \
+    dc run --rm --no-deps --user "$(id -u):$(id -g)" hermes plugins enable growth-brain \
       || warn "Brain plugin could not be enabled; check Hermes hook compatibility."
   elif [ -d data/hermes/plugins/growth-brain ]; then
-    dc exec -T hermes hermes plugins disable growth-brain \
+    dc run --rm --no-deps --user "$(id -u):$(id -g)" hermes plugins disable growth-brain \
       || warn "Brain plugin disable failed; its environment flag still disables it."
     dc stop brain
   fi
@@ -480,6 +480,8 @@ case "$ACTION" in
       dc up -d
     elif [ "$PLATFORM" = hermes ]; then
       dc pull "$PLATFORM"
+      # Persist selection before the gateway loads plugins on its first start.
+      sync_brain_plugin
       dc up -d --build
     else
       dc pull "$PLATFORM"
@@ -488,7 +490,6 @@ case "$ACTION" in
     propagate_hermes_secrets
     reconcile_hermes_api_key
     install_hermes_core_plugins
-    sync_brain_plugin
     ensure_hermes_team_board
     doctor_quick
     audit_openclaw

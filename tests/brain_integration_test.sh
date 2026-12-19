@@ -9,6 +9,11 @@ cp "$REPO_ROOT/docker-compose.hermes.yml" "$SANDBOX/"
 mkdir -p "$SANDBOX/apps" "$SANDBOX/data/hermes"
 cp -r "$REPO_ROOT/apps/brain" "$SANDBOX/apps/brain"
 touch "$SANDBOX/data/hermes/.env"
+# Deploy's doctor is an external-network adapter; this suite is fully offline.
+cat > "$SANDBOX/scripts/doctor.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
 fake_docker_setup
 cd "$SANDBOX" || exit
 printf 'fixture\n' > data/hermes/state.txt
@@ -27,7 +32,17 @@ token="$(sed -n 's/^GROWTH_BRAIN_INTERNAL_TOKEN=//p' .env)"
 [ "${#token}" -ge 32 ] || fail "missing strong internal token"
 ! grep -Fq "$token" enabled.log || fail "internal token printed"
 [ -f data/hermes/plugins/growth-brain/brain/hermes_plugin.py ] || fail "plugin not installed"
+[ ! -f data/hermes/plugins/growth-brain/pyproject.toml ] || fail "sidecar dependencies leaked into Hermes plugin"
 cmp data/brain/redaction.yaml data/hermes/plugins/growth-brain/brain/redaction.yaml
+python3 - "$DOCKER_STATE/cmd.log" <<'PY'
+import sys
+from pathlib import Path
+lines = Path(sys.argv[1]).read_text().splitlines()
+pull = max(i for i, line in enumerate(lines) if line == 'compose pull')
+run = next(i for i in range(pull + 1, len(lines)) if lines[i] == 'compose run')
+up = next(i for i in range(pull + 1, len(lines)) if lines[i] == 'compose up')
+assert run < up, 'plugin must be enabled before the gateway starts'
+PY
 
 # Seed real Markdown, git history, queue and DB state. All provider calls remain stubbed.
 PYTHONPATH=apps/brain python3 - <<'PY'
