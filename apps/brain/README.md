@@ -51,6 +51,9 @@ Both boundaries use the same NFKC-aware `redact()`. Source URLs, metadata,
 transcripts, fetched text, provider inputs/outputs and git commits are scanned.
 The owner receives a rotation notice when secrets are removed. Logs never include
 input or exception bodies. Pattern-based detection cannot identify every secret.
+Percent-encoded URLs are inspected through a decoded copy while benign URL bytes
+are preserved. A sensitive encoded URL is masked and retained as an unprocessable
+source without fetching it.
 
 Explicitly free OpenRouter models cost zero. Other models need a verified
 `data/brain/prices.json` table shaped as

@@ -42,19 +42,44 @@ def load_patterns(path: Path | None = None) -> list[tuple[str, re.Pattern]]:
 def redact(text: str, patterns=None, secrets: Mapping[str, str] | None = None) -> str:
     """NFKC, encoded URL secrets, known environment secrets, then configured regexes."""
     text = unicodedata.normalize("NFKC", text)
-    # Decode only URLs, so percent-encoded credentials cannot bypass URL metadata checks.
+    patterns = load_patterns() if patterns is None else patterns
+    secret_values = [
+        value
+        for name, value in (os.environ if secrets is None else secrets).items()
+        if value and re.search(r"TOKEN|KEY|PASSWORD|SECRET", name, re.IGNORECASE)
+    ]
+
+    def apply_rules(value):
+        first_kind = None
+        for secret in secret_values:
+            if secret in value:
+                value = value.replace(secret, "[REDACTED:env]")
+                first_kind = first_kind or "env"
+        for kind, regex in patterns:
+            value, count = regex.subn(f"[REDACTED:{kind}]", value)
+            if count:
+                first_kind = first_kind or kind
+        return value, first_kind
+
+    def inspect_url(match):
+        original = match[0]
+        decoded = unquote(unquote(original))
+        if decoded != original:
+            _, kind = apply_rules(decoded)
+            if kind:
+                # Mask the sensitive URL, retaining its scheme so ingest still recognizes
+                # an unprocessable URL capture. Never persist or fetch the decoded copy.
+                return original.split("://", 1)[0] + f"://[REDACTED:{kind}]"
+        return original
+
+    # Percent-decoding is detection-only: benign URL bytes and query boundaries stay intact.
     text = re.sub(
         r"https?://[^\s<>]+",
-        lambda m: unquote(unquote(m[0])),
+        inspect_url,
         text,
         flags=re.IGNORECASE,
     )
-    for name, value in (os.environ if secrets is None else secrets).items():
-        if value and re.search(r"TOKEN|KEY|PASSWORD|SECRET", name, re.IGNORECASE):
-            text = text.replace(value, "[REDACTED:env]")
-    for kind, regex in load_patterns() if patterns is None else patterns:
-        text = regex.sub(f"[REDACTED:{kind}]", text)
-    return text
+    return apply_rules(text)[0]
 
 
 def owner_id(env: Mapping[str, str]) -> str:

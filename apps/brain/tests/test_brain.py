@@ -270,6 +270,98 @@ class Case(unittest.TestCase):
             self.store.source(result["source_id"])["status"], "unprocessable"
         )
 
+    def test_percent_encoded_urls_keep_bytes_through_hook_capture_and_fetch(self):
+        urls = [
+            "https://example.com/search?q=a%20b",
+            "https://example.com/search?r=https%3A%2F%2Fa.com%3Fp%3D1%26q%3D2",
+            "https://example.com/wiki/C%2B%2B",
+        ]
+        fetched = []
+        page_text = "Related links:\n" + "\n".join(urls)
+
+        def fetcher(url):
+            fetched.append(url)
+            # A fetched page may also contain these links without containing any secret.
+            return page_text
+
+        def transport(payload, _key):
+            self.calls.append(payload)
+            source_id = json.loads(payload["messages"][1]["content"])["source_id"]
+            result = distill(source_id, slug="url-" + source_id[4:])
+            result["pages"][0].update(title=source_id, aliases=[])
+            return {
+                "usage": {"cost": 0},
+                "choices": [{"message": {"content": json.dumps(result)}}],
+            }
+
+        self.service.fetcher = fetcher
+        self.llm.transport = transport
+        received = []
+
+        def send(payload, _token):
+            received.append(payload)
+            result = self.service.inbound(payload)
+            self.assertTrue(result["accepted"])
+
+        hook = Hook(ENV, send=send, check=lambda: True)
+        for index, url in enumerate(urls, 1):
+            with self.subTest(url=url):
+                self.assertEqual(redact(url, secrets={}), url)
+                verdict = asyncio.run(hook(event(url, message_id=str(index))))
+                self.assertEqual(verdict["action"], "skip")
+                self.assertEqual(received[-1]["text"], url)
+                self.assertFalse(received[-1]["redacted"])
+                source = self.store.db.execute(
+                    "SELECT * FROM sources WHERE tg_message_id=?", (index,)
+                ).fetchone()
+                self.assertIsNotNone(source)
+                self.assertEqual(source["url"].encode(), url.encode())
+                self.service.tick()
+                self.assertEqual(fetched[-1], url)
+                self.assertEqual(
+                    self.store.body(self.store.source(source["id"])), page_text
+                )
+                self.assertEqual(self.store.source(source["id"])["status"], "distilled")
+        self.assertEqual(fetched, urls)
+        self.assertEqual(len(self.calls), 3)
+        self.assertFalse(any("rotate" in message for message in self.sent))
+        self.assertEqual(
+            self.store.db.execute(
+                "SELECT COUNT(*) FROM deliveries WHERE id LIKE 'redacted:%'"
+            ).fetchone()[0],
+            0,
+        )
+
+    def test_percent_encoded_secrets_are_masked_without_fetching(self):
+        cases = [
+            ("https://example.com/wiki/%73%6B-abcdefgh123", "openai", {}),
+            ("https://example.com/?%74oken=credential", "url_secret", {}),
+            ("https://alice%253Apassword%2540example.com/", "url_userinfo", {}),
+            (
+                "https://example.com/?q=custom%2Dknown%2Dvalue",
+                "env",
+                {"API_KEY": "custom-known-value"},
+            ),
+        ]
+        for url, kind, secrets in cases:
+            with self.subTest(url=url):
+                cleaned = redact(url, secrets=secrets)
+                self.assertEqual(cleaned, f"https://[REDACTED:{kind}]")
+                self.assertEqual(cleaned, redact(cleaned, secrets=secrets))
+        self.service.fetcher = Mock(side_effect=AssertionError("sensitive URL fetched"))
+        hook = Hook(
+            ENV,
+            send=lambda payload, _: self.service.inbound(payload),
+            check=lambda: True,
+        )
+        self.assertEqual(asyncio.run(hook(event(cases[0][0])))["action"], "skip")
+        self.service.tick()
+        source = self.store.db.execute("SELECT * FROM sources").fetchone()
+        self.assertEqual(source["url"], "https://[REDACTED:openai]")
+        self.assertEqual(source["status"], "unprocessable")
+        self.service.fetcher.assert_not_called()
+        self.assertTrue(any("rotate" in message for message in self.sent))
+
     def test_custom_nfkc_encoded_and_exact_environment_redaction(self):
         patterns = load_patterns() + [
             ("custom", __import__("re").compile(r"CUSTOM-[0-9]+"))

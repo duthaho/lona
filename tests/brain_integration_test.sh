@@ -88,7 +88,8 @@ assert_eq 4 "$update_rc" '(brain update must roll back after failed canary)'
 assert_eq original-brain-state "$(cat data/brain/state.txt)" '(rollback restores brain data)'
 preupdate="$(find backups -name '*-preupdate.tar.gz' | head -1)"
 [ "$(stat -c '%a' "$preupdate")" = 600 ] || fail 'pre-update archive not private'
-tar tzf "$preupdate" | grep -q '^data/brain/brain.db$' || fail 'pre-update archive omitted brain DB'
+tar tzf "$preupdate" > "$SANDBOX/preupdate.list"
+grep -qx 'data/brain/brain.db' "$SANDBOX/preupdate.list" || fail 'pre-update archive omitted brain DB'
 
 # No brain host port; vault only appears in the sidecar service.
 python3 - <<'PY'
