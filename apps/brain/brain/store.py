@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -28,19 +29,35 @@ def uid(prefix: str) -> str:
     return prefix + uuid.uuid4().hex
 
 
-def migration(db: sqlite3.Connection, direction="up"):
+def migration(db: sqlite3.Connection, direction="up", target=None):
     """Down is for isolated migration verification; runtime only applies up."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if (direction == "up" and version == 0) or (direction == "down" and version == 1):
+    latest = 2
+    if target is None:
+        target = latest if direction == "up" else 0
+    if (
+        direction not in {"up", "down"}
+        or not 0 <= version <= latest
+        or not 0 <= target <= latest
+    ):
+        raise BrainError("unsupported_schema_version")
+    if (direction == "up" and target < version) or (
+        direction == "down" and target > version
+    ):
+        raise BrainError("invalid_migration_direction")
+    steps = (
+        range(version + 1, target + 1)
+        if direction == "up"
+        else range(version, target, -1)
+    )
+    for number in steps:
         script = (
             Path(__file__)
             .with_name("migrations")
-            .joinpath(f"001_{direction}.sql")
+            .joinpath(f"{number:03}_{direction}.sql")
             .read_text()
         )
         db.executescript("BEGIN IMMEDIATE;\n" + script + "\nCOMMIT;")
-    elif version != 1 and direction == "up":
-        raise BrainError("unsupported_schema_version")
 
 
 class Store:
@@ -139,13 +156,24 @@ class Store:
         self, message_id: str, kind: str, text: str, url: str | None, redacted: bool
     ) -> str:
         text, url = self.clean(text), self.clean(url) if url else None
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                {"kind": kind, "text": text, "url": url},
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
         stamp = now()
         with self.transaction() as db:
             receipt = db.execute(
-                "SELECT source_id FROM inbound_receipts WHERE message_id=?",
+                "SELECT source_id,content_sha256 FROM inbound_receipts WHERE message_id=?",
                 (message_id,),
             ).fetchone()
             if receipt:
+                if receipt["content_sha256"] != fingerprint:
+                    logging.getLogger(__name__).warning("Brain receipt_conflict")
+                    raise BrainError("receipt_conflict")
                 return receipt[0]
             normalized = url
             if url:
@@ -172,13 +200,19 @@ class Store:
             )
             if existing:
                 db.execute(
-                    "INSERT INTO inbound_receipts VALUES (?,?)",
-                    (message_id, existing[0]),
+                    "INSERT INTO inbound_receipts (message_id,source_id,content_sha256) VALUES (?,?,?)",
+                    (message_id, existing[0], fingerprint),
                 )
                 return existing[0]
             source_id = uid("src_")
             content_path = f"sources/{stamp[:4]}/{stamp[5:7]}/{source_id}.md"
-            metadata = {"id": source_id, "url": url, "captured_at": stamp, "kind": kind}
+            metadata = {
+                "id": source_id,
+                "url": url,
+                "captured_at": stamp,
+                "kind": kind,
+                "origin": "hook",
+            }
             self.write(
                 content_path,
                 "---\n" + json.dumps(metadata, ensure_ascii=False) + "\n---\n" + text,
@@ -186,8 +220,8 @@ class Store:
             self.commit(f"capture {source_id}")
             db.execute(
                 """INSERT INTO sources
-                (id,kind,url,url_sha256,content_path,content_sha256,status,redactions_json,tg_message_id,captured_at,updated_at)
-                VALUES (?,?,?,?,?,?,'queued',?,?,?,?)""",
+                (id,kind,url,url_sha256,content_path,content_sha256,status,redactions_json,tg_message_id,captured_at,updated_at,origin)
+                VALUES (?,?,?,?,?,?,'queued',?,?,?,?,'hook')""",
                 (
                     source_id,
                     kind,
@@ -202,7 +236,8 @@ class Store:
                 ),
             )
             db.execute(
-                "INSERT INTO inbound_receipts VALUES (?,?)", (message_id, source_id)
+                "INSERT INTO inbound_receipts (message_id,source_id,content_sha256) VALUES (?,?,?)",
+                (message_id, source_id, fingerprint),
             )
             db.execute(
                 """INSERT INTO jobs (id,kind,payload_json,status,run_after,created_at,updated_at)
@@ -216,6 +251,21 @@ class Store:
                 ),
             )
             return source_id
+
+    def admit_inbound(self, timestamp: float, per_minute: int, per_day: int):
+        """One global owner quota, atomically shared by threads/processes and retained on restart."""
+        with self.transaction() as db:
+            minute_count, day_count = db.execute(
+                "SELECT COALESCE(SUM(occurred_at > ?),0),COUNT(*) FROM inbound_rate_events WHERE occurred_at > ?",
+                (timestamp - 60, timestamp - 86_400),
+            ).fetchone()
+            if minute_count >= per_minute or day_count >= per_day:
+                raise BrainError("rate_limited")
+            db.execute(
+                "DELETE FROM inbound_rate_events WHERE occurred_at <= ?",
+                (timestamp - 86_400,),
+            )
+            db.execute("INSERT INTO inbound_rate_events VALUES (?)", (timestamp,))
 
     def source(self, source_id):
         return self.db.execute(
@@ -232,6 +282,7 @@ class Store:
                 "url": source["url"],
                 "captured_at": source["captured_at"],
                 "kind": source["kind"],
+                "origin": source["origin"],
             }
             self.write(
                 source["content_path"],

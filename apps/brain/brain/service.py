@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.request
 from datetime import UTC, datetime
 
@@ -46,9 +47,23 @@ class Telegram:
 
 
 class Service:
-    def __init__(self, store, llm, owner, sender, fetcher=fetch):
+    def __init__(
+        self,
+        store,
+        llm,
+        owner,
+        sender,
+        fetcher=fetch,
+        *,
+        per_minute=20,
+        per_day=300,
+        clock=time.time,
+    ):
+        if any(type(value) is not int or value < 1 for value in (per_minute, per_day)):
+            raise BrainError("invalid_inbound_rate_limit")
         self.store, self.llm, self.owner = store, llm, owner
         self.sender, self.fetcher = sender, fetcher
+        self.per_minute, self.per_day, self.clock = per_minute, per_day, clock
 
     def inbound(self, data):
         if not isinstance(data, dict) or not is_owner(data, self.owner):
@@ -84,8 +99,10 @@ class Service:
             or not isinstance(data.get("redacted", False), bool)
         ):
             raise BrainError("invalid_inbound")
-        cleaned = self.store.clean(text)
-        redacted = cleaned != text or data.get("redacted", False)
+        self.store.admit_inbound(self.clock(), self.per_minute, self.per_day)
+        removals = {}
+        cleaned = self.store.clean(text, redactions=removals)
+        redacted = bool(removals) or data.get("redacted", False)
         if cleaned.startswith("/b"):
             with self.store.lock:
                 if cleaned == "/b status":
@@ -218,10 +235,11 @@ class Service:
             if "[REDACTED:" in source["url"]:
                 raise BrainError("unsafe_redacted_url")
             original = self.fetcher(source["url"])
-            text = self.store.clean(original)
+            removals = {}
+            text = self.store.clean(original, redactions=removals)
             with self.store.lock:
                 self.store.fetched(source, text)
-                if text != original:
+                if removals:
                     self.store.delivery(
                         f"redacted:{source_id}",
                         "Đã loại secret từ trang web. Hãy rotate credential có liên quan.",

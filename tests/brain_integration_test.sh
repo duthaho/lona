@@ -97,6 +97,8 @@ import yaml
 services = yaml.safe_load(open('docker-compose.hermes.yml'))['services']
 assert 'ports' not in services['brain']
 assert services['brain']['profiles'] == ['brain']
+assert services['brain']['environment']['GROWTH_BRAIN_INBOUND_PER_MINUTE'] == '${GROWTH_BRAIN_INBOUND_PER_MINUTE:-20}'
+assert services['brain']['environment']['GROWTH_BRAIN_INBOUND_PER_DAY'] == '${GROWTH_BRAIN_INBOUND_PER_DAY:-300}'
 assert not any('brain' in v for v in services['hermes']['volumes'])
 PY
 echo '   Brain integration and backup/restore ok'

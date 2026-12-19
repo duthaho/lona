@@ -12,6 +12,13 @@ Deploy generates `GROWTH_BRAIN_INTERNAL_TOKEN` if absent and enables the plugin
 before starting the gateway. Never share its value.
 `GROWTH_BRAIN_TZ` defaults to `Asia/Ho_Chi_Minh` and
 `GROWTH_BRAIN_MONTHLY_BUDGET_USD` to 10.
+`GROWTH_BRAIN_INBOUND_PER_MINUTE` defaults to 20 and
+`GROWTH_BRAIN_INBOUND_PER_DAY` to 300; both must be positive integers.
+The sidecar enforces one global owner quota over rolling 60-second/24-hour windows
+in SQLite, shared across requests and retained over restarts. Valid owner requests,
+including retries and commands, consume quota before capture/job writes. Invalid
+authentication or owner identity does not consume it. Exceeding either limit returns
+HTTP 429 `rate_limited` and creates no source, job or vault commit.
 
 Send a URL alone, `note: ...`, `learned: ...`, or voice. The reply contains a short
 summary and created/updated page slugs, and flags contradictions. `/b status` shows
@@ -43,7 +50,19 @@ custom Telegram callbacks do not reach this hook. Stage 2 owns nonce validation.
 secure delete). The initial schema follows the approved design, including empty
 later-stage tables. `001_up.sql` is additive/versioned. `001_down.sql` drops this
 module's tables and is only for disposable migration verification; runtime never
-runs it. Roll back application code by disabling the module and retaining data.
+runs it. Migration 002 adds source `origin='hook'`, receipt fingerprints and durable
+rate counters without editing migration 001. Its down migration removes those
+control fields/counters and is only tested on disposable databases. Roll back
+application code by disabling the module and retaining data.
+
+Every new source records server-assigned `origin='hook'` in SQLite and Markdown;
+fetch rewrites preserve it. This labels the ingress path, not proof of human
+authorship: anyone with the ingress token can still forge owner input (D7).
+Receipts hash canonical redacted kind/text/URL, independently of fetched content.
+Exact replays return the original source; a different payload using the same message
+id returns HTTP 409 `receipt_conflict`, logs only that code and creates no capture.
+Version-1 receipts have no provable original fingerprint and fail closed with 409
+on replay after upgrade; resend as a new Telegram message to obtain a new id.
 
 `data/brain/redaction.yaml` is seeded from `config/brain/redaction.yaml`; append
 custom named regex patterns there and redeploy to synchronize the hook copy.
@@ -51,6 +70,8 @@ Both boundaries use the same NFKC-aware `redact()`. Source URLs, metadata,
 transcripts, fetched text, provider inputs/outputs and git commits are scanned.
 The owner receives a rotation notice when secrets are removed. Logs never include
 input or exception bodies. Pattern-based detection cannot identify every secret.
+Normalization alone does not trigger a rotation notice: the same redactor reports
+counts of newly inserted secret markers to hook, transcript and fetch callers.
 Percent-encoded URLs are inspected through a decoded copy while benign URL bytes
 are preserved. A sensitive encoded URL is masked and retained as an unprocessable
 source without fetching it.
@@ -118,7 +139,8 @@ message ids are positive decimal Telegram ids. Message-id replay is idempotent;
 duplicate redacted URLs reuse the source. Responses: 202 with
 `{"accepted":true,"source_id":"src_..."}` for capture, or `accepted` alone for
 commands/errors; 401 for bad/missing token, 403 for non-owner, 400 for invalid input,
-404 for other routes, 500 for unexpected storage failure. Errors always have
+409 for conflicting receipt content, 429 for rate limiting, 404 for other routes,
+500 for unexpected storage failure. Errors always have
 `{"error":{"code":"stable_code"}}` and never echo content.
 
 Hermes sees the ingress token. A compromised agent can forge capture and pollute

@@ -15,6 +15,10 @@ from urllib.parse import urljoin, urlsplit
 from .security import BrainError
 
 MAX_BYTES = 512 * 1024
+NAT64_PREFIXES = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
 
 
 class TextParser(HTMLParser):
@@ -61,7 +65,16 @@ def checked_url(url, resolver=socket.getaddrinfo):
             mapped = (
                 isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None
             )
-            if not ip.is_global or ip.is_multicast or ip.is_unspecified or mapped:
+            nat64 = isinstance(ip, ipaddress.IPv6Address) and any(
+                ip in prefix for prefix in NAT64_PREFIXES
+            )
+            if (
+                not ip.is_global
+                or ip.is_multicast
+                or ip.is_unspecified
+                or mapped
+                or nat64
+            ):
                 raise ValueError()
         return parsed, addresses[0]
     except (ValueError, OSError):

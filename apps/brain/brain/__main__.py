@@ -81,6 +81,8 @@ def main():
             llm,
             owner,
             Telegram(os.environ.get("TELEGRAM_BOT_TOKEN", ""), owner).send,
+            per_minute=int(os.environ.get("GROWTH_BRAIN_INBOUND_PER_MINUTE", "20")),
+            per_day=int(os.environ.get("GROWTH_BRAIN_INBOUND_PER_DAY", "300")),
         )
         httpd = server(service, token)
         stopped = threading.Event()

@@ -114,6 +114,269 @@ class Case(unittest.TestCase):
         self.store.close()
         self.temp.cleanup()
 
+    def test_security_h1_rate_limits_and_source_origin(self):
+        clock = [0.0]
+        service = Service(
+            self.store,
+            self.llm,
+            "1001",
+            self.sent.append,
+            per_minute=2,
+            per_day=3,
+            clock=lambda: clock[0],
+        )
+        for index in (1, 2):
+            result = service.inbound(inbound(str(index)))
+            source = self.store.source(result["source_id"])
+            self.assertEqual(source["origin"], "hook")
+            self.assertIn(
+                '"origin": "hook"', self.store.path(source["content_path"]).read_text()
+            )
+        before = self.store.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(BrainError, "rate_limited"):
+            service.inbound(inbound("3"))
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 2
+        )
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 2
+        )
+        self.assertEqual(self.store.git("rev-parse", "HEAD"), before)
+        clock[0] = 61
+        service.inbound(inbound("3"))
+        clock[0] = 122
+        with self.assertRaisesRegex(BrainError, "rate_limited"):
+            service.inbound(inbound("4"))
+        # A new service instance uses the same durable quota, rather than resetting it.
+        restarted = Service(
+            self.store,
+            self.llm,
+            "1001",
+            self.sent.append,
+            per_minute=2,
+            per_day=3,
+            clock=lambda: clock[0],
+        )
+        with self.assertRaisesRegex(BrainError, "rate_limited"):
+            restarted.inbound(inbound("4"))
+        clock[0] = 86_401
+        restarted.inbound(inbound("4"))
+
+    def test_security_m1_receipt_conflict_does_not_silently_dedupe(self):
+        first = self.service.inbound(inbound("1", "note: forged capture"))
+        self.assertEqual(
+            first, self.service.inbound(inbound("1", "note: forged capture"))
+        )
+        before = self.store.git("rev-parse", "HEAD")
+        with (
+            self.assertLogs("brain.store", level="WARNING") as logs,
+            self.assertRaisesRegex(BrainError, "receipt_conflict"),
+        ):
+            self.service.inbound(inbound("1", "note: actual owner capture"))
+        self.assertNotIn("actual owner capture", "".join(logs.output))
+        self.assertNotIn("forged capture", "".join(logs.output))
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 1
+        )
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1
+        )
+        self.assertEqual(self.store.git("rev-parse", "HEAD"), before)
+
+    def test_security_l2_nfkc_is_not_a_secret_removal_notice(self):
+        captured = []
+
+        def send(payload, _):
+            captured.append(payload)
+            self.service.inbound(payload)
+
+        hook = Hook(ENV, send=send, check=lambda: True)
+        asyncio.run(hook(event("note: ﬁle ①")))
+        self.assertEqual(captured[0]["text"], "note: file 1")
+        self.assertFalse(captured[0]["redacted"])
+        source = self.store.db.execute("SELECT * FROM sources").fetchone()
+        self.assertEqual(source["redactions_json"], "[]")
+        self.assertFalse(
+            any(
+                "rotate" in row[0]
+                for row in self.store.db.execute("SELECT text FROM deliveries")
+            )
+        )
+        self.service.fetcher = lambda _: "ﬁle ①"
+        result = self.service.inbound(inbound("2", "https://example.com"))
+        self.service.tick()
+        self.service.tick()
+        self.assertEqual(
+            self.store.body(self.store.source(result["source_id"])), "file 1"
+        )
+        self.assertFalse(
+            any(
+                "rotate" in row[0]
+                for row in self.store.db.execute("SELECT text FROM deliveries")
+            )
+        )
+
+    def test_security_h1_default_minute_and_day_caps(self):
+        self.assertEqual((self.service.per_minute, self.service.per_day), (20, 300))
+        self.service.clock = lambda: 0
+        for index in range(1, 21):
+            self.service.inbound(inbound(str(index)))
+        with self.assertRaisesRegex(BrainError, "rate_limited"):
+            self.service.inbound(inbound("21"))
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 20
+        )
+        self.store.db.execute("DELETE FROM inbound_rate_events")
+        for index in range(300):
+            self.store.admit_inbound(index * 61, 20, 300)
+        with self.assertRaisesRegex(BrainError, "rate_limited"):
+            self.store.admit_inbound(300 * 61, 20, 300)
+        self.assertEqual(
+            self.store.db.execute(
+                "SELECT COUNT(*) FROM inbound_rate_events"
+            ).fetchone()[0],
+            300,
+        )
+
+    def test_security_h1_concurrent_requests_share_the_quota(self):
+        service = Service(
+            self.store,
+            self.llm,
+            "1001",
+            self.sent.append,
+            per_minute=1,
+            clock=lambda: 0,
+        )
+        gate = threading.Barrier(2)
+        outcomes = []
+
+        def submit(message_id):
+            gate.wait()
+            try:
+                service.inbound(inbound(message_id))
+                outcomes.append("accepted")
+            except BrainError as exc:
+                outcomes.append(str(exc))
+
+        threads = [threading.Thread(target=submit, args=(str(i),)) for i in (1, 2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(outcomes), ["accepted", "rate_limited"])
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 1
+        )
+        for value in (0, -1, True, "20"):
+            with self.assertRaisesRegex(BrainError, "invalid_inbound_rate_limit"):
+                Service(
+                    self.store, self.llm, "1001", self.sent.append, per_minute=value
+                )
+
+    def test_security_http_429_and_409_without_capture_writes(self):
+        self.service.per_minute = 3
+        self.service.clock = lambda: 0
+        httpd = server(self.service, ENV["GROWTH_BRAIN_INTERNAL_TOKEN"], "127.0.0.1", 0)
+        thread = threading.Thread(target=httpd.serve_forever)
+        thread.start()
+
+        def request(data, token=ENV["GROWTH_BRAIN_INTERNAL_TOKEN"]):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{httpd.server_port}/v1/inbound",
+                data=json.dumps(data).encode(),
+                headers={"X-Brain-Internal-Token": token},
+            )
+            try:
+                with urllib.request.urlopen(req) as response:
+                    return response.status, json.loads(response.read())
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read())
+
+        try:
+            self.assertEqual(request(inbound(origin="manual"))[0], 400)
+            first_status, first = request(inbound())
+            self.assertEqual(first_status, 202)
+            self.assertEqual(request(inbound()), (202, first))
+            self.assertEqual(
+                request(inbound(text="note: different body")),
+                (409, {"error": {"code": "receipt_conflict"}}),
+            )
+            before = self.store.git("rev-parse", "HEAD")
+            self.assertEqual(
+                request(inbound("2")), (429, {"error": {"code": "rate_limited"}})
+            )
+            self.assertEqual(request(inbound("2"), token="bad")[0], 401)
+            self.assertEqual(request(inbound("2", user_id="1002"))[0], 403)
+            self.assertEqual(
+                self.store.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 1
+            )
+            self.assertEqual(
+                self.store.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1
+            )
+            self.assertEqual(
+                self.store.db.execute(
+                    "SELECT COUNT(*) FROM inbound_rate_events"
+                ).fetchone()[0],
+                3,
+            )
+            self.assertEqual(self.store.git("rev-parse", "HEAD"), before)
+        finally:
+            httpd.shutdown()
+            thread.join()
+            httpd.server_close()
+
+    def test_security_m1_receipt_survives_fetch_and_actual_restart(self):
+        first = self.service.inbound(inbound(text="https://example.com/article"))
+        self.service.tick()
+        receipt_hash = self.store.db.execute(
+            "SELECT content_sha256 FROM inbound_receipts"
+        ).fetchone()[0]
+        self.assertRegex(receipt_hash, r"^[a-f0-9]{64}$")
+        source = self.store.source(first["source_id"])
+        self.assertEqual(source["origin"], "hook")
+        self.assertIn(
+            '"origin": "hook"', self.store.path(source["content_path"]).read_text()
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.db.execute("UPDATE sources SET origin='manual'")
+        self.store.close()
+        self.store = Store(self.root)
+        restarted = Service(self.store, self.llm, "1001", self.sent.append)
+        self.assertEqual(
+            restarted.inbound(inbound(text="https://example.com/article")), first
+        )
+        with self.assertRaisesRegex(BrainError, "receipt_conflict"):
+            restarted.inbound(inbound(text="https://example.com/other"))
+
+    def test_security_l2_counts_only_inserted_markers_and_voice_secrets(self):
+        for text in ("ﬁle ①", "[REDACTED:openai] ﬁle ①"):
+            removals = {}
+            cleaned = redact(text, secrets={}, redactions=removals)
+            self.assertIn("file 1", cleaned)
+            self.assertEqual(removals, {})
+        for text in (
+            "ｓｋ-abcdefgh123",
+            "https://example.com/[REDACTED:openai]?q=%73%6b-abcdefgh123",
+        ):
+            removals = {}
+            self.assertIn(
+                "[REDACTED:openai]", redact(text, secrets={}, redactions=removals)
+            )
+            self.assertEqual(removals, {"openai": 1})
+        for transcript, expected in (("ﬁle ①", False), ("ｓｋ-abcdefgh123", True)):
+            received = []
+            hook = Hook(
+                ENV,
+                send=lambda payload, _, received=received: received.append(payload),
+                check=lambda: True,
+                transcriber=lambda *a, transcript=transcript, **kw: {
+                    "success": True,
+                    "transcript": transcript,
+                },
+            )
+            asyncio.run(hook(event(kind="voice", media_urls=["/tmp/fixture.ogg"])))
+            self.assertEqual(received[0]["redacted"], expected)
+
     def test_capture_url_and_note_and_replay_restart(self):
         started = time.monotonic()
         first = self.service.inbound(inbound(text="https://example.com/article"))
@@ -802,6 +1065,46 @@ class HookTests(unittest.TestCase):
 
 
 class FetchAndMigrationTests(unittest.TestCase):
+    def test_security_migration_002_preserves_v1_and_fails_closed_legacy_receipts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            db = sqlite3.connect(root / "brain.db", isolation_level=None)
+            db.execute("PRAGMA foreign_keys=ON")
+            migration(db, target=1)
+            db.execute(
+                "INSERT INTO sources (id,kind,status,captured_at,updated_at) VALUES ('legacy','note','queued','old','old')"
+            )
+            db.execute("INSERT INTO inbound_receipts VALUES ('1','legacy')")
+            migration(db)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(
+                db.execute("SELECT origin FROM sources").fetchone()[0], "hook"
+            )
+            self.assertEqual(
+                db.execute("SELECT content_sha256 FROM inbound_receipts").fetchone()[0],
+                "",
+            )
+            migration(db, "down", target=1)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(
+                len(db.execute("PRAGMA table_info(inbound_receipts)").fetchall()), 2
+            )
+            self.assertEqual(
+                db.execute("SELECT source_id FROM inbound_receipts").fetchone()[0],
+                "legacy",
+            )
+            migration(db)
+            db.close()
+            store = Store(root)
+            try:
+                with self.assertRaisesRegex(BrainError, "receipt_conflict"):
+                    store.capture("1", "note", "unprovable original", None, False)
+                self.assertEqual(
+                    store.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 1
+                )
+            finally:
+                store.close()
+
     def test_fetch_watchdog_interrupts_connection_and_handed_off_response(self):
         conn = Mock()
         expire_connection(conn, [])
@@ -825,7 +1128,7 @@ class FetchAndMigrationTests(unittest.TestCase):
         db = sqlite3.connect(":memory:", isolation_level=None)
         db.execute("PRAGMA foreign_keys=ON")
         migration(db)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
         migration(db, "down")
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
         self.assertFalse(
@@ -858,6 +1161,9 @@ class FetchAndMigrationTests(unittest.TestCase):
             "fc00::1",
             "ff02::1",
             "::ffff:8.8.8.8",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::a9fe:a9fe",
             "0.0.0.0",
             "224.0.0.1",
         ]:
@@ -874,6 +1180,12 @@ class FetchAndMigrationTests(unittest.TestCase):
                 checked_url(url, resolver("8.8.8.8"))
         self.assertEqual(
             checked_url("https://example.com", resolver("8.8.8.8"))[1][4][0], "8.8.8.8"
+        )
+        self.assertEqual(
+            checked_url("https://example.com", resolver("2606:4700:4700::1111"))[1][4][
+                0
+            ],
+            "2606:4700:4700::1111",
         )
 
     def test_redirect_rechecks_dns_and_no_credentials_or_compression(self):

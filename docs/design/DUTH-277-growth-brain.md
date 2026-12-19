@@ -67,7 +67,11 @@ Two operational tables extend it: `inbound_receipts` deduplicates Telegram messa
 ids; `deliveries` claims replies before sending. `PRAGMA user_version` versions the
 schema. `001_down.sql` reverses the initial schema only, tested on disposable DBs
 and never run by the service. SQLite uses WAL, foreign keys, secure delete and one
-serialized writer. Git/files and SQLite have separate transactions; after a crash
+serialized writer. Additive migration 002 records `sources.origin='hook'`, canonical
+redacted capture fingerprints on receipts, and durable ingress-rate events. It
+upgrades populated v1 stores without rewriting migration 001 and has a tested down
+path to v1. Legacy receipts without fingerprints reject replay with 409; operators
+can resend using a new Telegram message id. Git/files and SQLite have separate transactions; after a crash
 at that boundary, rebuild indexes from the committed vault before retrying work.
 
 ## Threat model and cost
@@ -82,9 +86,15 @@ at that boundary, rebuild indexes from the committed vault before retrying work.
   pattern-based detection.
 - **T3:** matching owner/sender/private-chat ids at both boundaries, groups/topics/
   edits denied, fixed owner outbound target, no Hermes brain tools.
+  D7 also enforces a persistent global quota of 20 requests per rolling minute and
+  300 per rolling day, configured by `GROWTH_BRAIN_INBOUND_PER_MINUTE` and
+  `GROWTH_BRAIN_INBOUND_PER_DAY`. All valid owner requests count, including replays;
+  exhaustion returns 429 before capture/job writes. Source origin is assigned by
+  the server and identifies the ingest route, not whether a human authored input.
 - **T4:** http(s), no userinfo/unusual ports, public DNS addresses only, connection
   pinned to the validated IP with TLS hostname verification, recheck every redirect
   (maximum five), no cookies/credentials, type/size/socket limits and wall-time watchdog.
+  NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48` are explicitly blocked.
 - **T5/T6:** MCP/GitHub are later stages; no read listener, MCP token command or
   GitHub credential is introduced here.
 

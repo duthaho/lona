@@ -39,7 +39,13 @@ def load_patterns(path: Path | None = None) -> list[tuple[str, re.Pattern]]:
     return result
 
 
-def redact(text: str, patterns=None, secrets: Mapping[str, str] | None = None) -> str:
+def redact(
+    text: str,
+    patterns=None,
+    secrets: Mapping[str, str] | None = None,
+    *,
+    redactions: dict[str, int] | None = None,
+) -> str:
     """NFKC, encoded URL secrets, known environment secrets, then configured regexes."""
     text = unicodedata.normalize("NFKC", text)
     patterns = load_patterns() if patterns is None else patterns
@@ -48,25 +54,30 @@ def redact(text: str, patterns=None, secrets: Mapping[str, str] | None = None) -
         for name, value in (os.environ if secrets is None else secrets).items()
         if value and re.search(r"TOKEN|KEY|PASSWORD|SECRET", name, re.IGNORECASE)
     ]
+    inserted = {}
 
     def apply_rules(value):
         first_kind = None
+        counts = {}
         for secret in secret_values:
             if secret in value:
+                counts["env"] = counts.get("env", 0) + value.count(secret)
                 value = value.replace(secret, "[REDACTED:env]")
                 first_kind = first_kind or "env"
         for kind, regex in patterns:
             value, count = regex.subn(f"[REDACTED:{kind}]", value)
             if count:
                 first_kind = first_kind or kind
-        return value, first_kind
+                counts[kind] = counts.get(kind, 0) + count
+        return value, first_kind, counts
 
     def inspect_url(match):
         original = match[0]
         decoded = unquote(unquote(original))
         if decoded != original:
-            _, kind = apply_rules(decoded)
+            _, kind, _ = apply_rules(decoded)
             if kind:
+                inserted[kind] = inserted.get(kind, 0) + 1
                 # Mask the sensitive URL, retaining its scheme so ingest still recognizes
                 # an unprocessable URL capture. Never persist or fetch the decoded copy.
                 return original.split("://", 1)[0] + f"://[REDACTED:{kind}]"
@@ -79,7 +90,13 @@ def redact(text: str, patterns=None, secrets: Mapping[str, str] | None = None) -
         text,
         flags=re.IGNORECASE,
     )
-    return apply_rules(text)[0]
+    cleaned, _, counts = apply_rules(text)
+    for kind, count in counts.items():
+        inserted[kind] = inserted.get(kind, 0) + count
+    if redactions is not None:
+        for kind, count in inserted.items():
+            redactions[kind] = redactions.get(kind, 0) + count
+    return cleaned
 
 
 def owner_id(env: Mapping[str, str]) -> str:

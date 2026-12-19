@@ -95,10 +95,11 @@ class Hook:
             ):
                 return None
             consumed = True
-            clean = redact(text)
+            removals = {}
+            clean = redact(text, redactions=removals)
             payload.update(
                 text=clean.strip(),
-                redacted=clean != text,
+                redacted=bool(removals),
                 kind="voice" if voice else "text",
             )
             if voice:
@@ -121,8 +122,10 @@ class Hook:
                         or not transcript["transcript"].strip()
                     ):
                         raise BrainError("voice_unavailable")
-                    payload["text"] = redact(transcript["transcript"])
-                    payload["redacted"] |= payload["text"] != transcript["transcript"]
+                    payload["text"] = redact(
+                        transcript["transcript"], redactions=removals
+                    )
+                    payload["redacted"] = bool(removals)
                 except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
                     payload.update(text="", voice_error=True)
                 finally:

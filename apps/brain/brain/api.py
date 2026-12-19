@@ -49,8 +49,13 @@ def server(service, token, host="0.0.0.0", port=8770):
             except (ValueError, UnicodeError):
                 self.reply(400, {"error": {"code": "invalid_json"}})
             except BrainError as exc:
+                status = {
+                    "forbidden": 403,
+                    "receipt_conflict": 409,
+                    "rate_limited": 429,
+                }.get(str(exc), 400)
                 self.reply(
-                    403 if str(exc) == "forbidden" else 400,
+                    status,
                     {"error": {"code": str(exc)}},
                 )
             except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
