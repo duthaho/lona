@@ -35,8 +35,8 @@ Single user: **duthaho (owner)**, a senior engineer who already uses lona on Tel
 
 - **UC1 Capture:** He reads an article on agent memory and forwards the link to the bot. Later he sends "learned: pgvector HNSW needs ef_search tuning for recall".
 - **UC2 Ask:** "What do I know about RAG evaluation?" He gets an answer grounded in his own wiki pages, with citations to the sources he captured.
-- **UC3 Practice:** Every morning the bot asks 3–5 recall questions. He answers in free text, the bot grades each answer and reschedules it.
-- **UC4 Evidence:** After a PR on talentflow merges, it shows up as evidence under "Security: data protection" without any manual step.
+- **UC3 Practice:** Every morning the bot asks recall questions, up to the daily cap (default 5). He answers in free text, the bot grades each answer and reschedules it.
+- **UC4 Evidence:** After a PR on talentflow merges, it shows up as evidence under "Security: data protection" after his one-tap confirmation.
 - **UC5 Reflect:** On Sunday evening he gets a weekly review: four sources learned, two PRs merged and one video added as evidence, "Distributed systems" has had no activity for three weeks, so next week's suggestion is a design exercise.
 - **UC6 Agent context:** While working in Claude Code, an agent asks the brain for his past architecture decisions on multi-tenancy before proposing a design.
 
