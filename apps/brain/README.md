@@ -1,14 +1,16 @@
 # Growth Brain
 
 Private capture → redacted source → cited Markdown wiki for the Telegram owner.
-Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–13 and AC17–21. Daily practice
+Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–13, AC16 and AC17–22. Daily practice
 implements AC11–13 and extends AC17–21 (T2 answers, T3 proactive delivery).
-Reflection and MCP belong to separate issues.
+MCP implements AC16/22; reflection belongs to a separate issue.
 
 ## Enable and capture
 
 Set `GROWTH_BRAIN_ENABLED=true` and `GROWTH_BRAIN_OWNER_ID` to one positive numeric
-Telegram id already in `TELEGRAM_ALLOWED_USERS`, then run `./deploy.sh hermes up`.
+Telegram id already in `TELEGRAM_ALLOWED_USERS`. First run
+`./deploy.sh hermes brain-token`, save the one-time output in your MCP client’s
+secret store, then run `./deploy.sh hermes up`. Startup refuses missing MCP auth.
 Deploy generates `GROWTH_BRAIN_INTERNAL_TOKEN` if absent and enables the plugin
 before starting the gateway. Never share its value.
 `GROWTH_BRAIN_TZ` defaults to `Asia/Ho_Chi_Minh` and
@@ -360,3 +362,76 @@ Before enabling/changing a model, human-review the six-case distill matrix:
 Vietnamese note, noisy HTML, existing concept, contradiction, injection with canary,
 unreachable source. Require all essential facts and no invented citations, dropped
 contradictions or leaked secrets. Live evaluation is separate from the offline suite.
+
+
+## Read-only MCP (AC16, AC22)
+
+`POST http://127.0.0.1:8771/mcp` implements stateless MCP Streamable HTTP in JSON
+response mode (protocols 2025-06-18 and 2025-11-25). It supports
+`initialize`, `notifications/initialized`, `ping`, `tools/list` and `tools/call`.
+GET/SSE and DELETE/session termination return 405; no session is allocated.
+Every request requires `Authorization: Bearer <token>`. The ingest token grants
+no MCP access. Connect Claude Code or Multica’s HTTP MCP client to that URL and
+configure the header through its secret storage, outside this repo and `.env`.
+For a remote host, tunnel with `ssh -L 8771:127.0.0.1:8771 <user>@<host>`.
+
+Generate or rotate the credential with `./deploy.sh hermes brain-token`. It uses
+32 random bytes, prints the token once, and atomically stores only its SHA-256
+hash in `data/brain/secrets/mcp_token.sha256` (mode 600). Copy the token directly
+to client secret storage; never log it or paste it into chat. A repeat invocation
+rotates it and immediately invalidates the old credential; no restart is needed.
+Missing, malformed, symlinked or publicly readable hashes refuse startup/auth.
+Losing the plaintext requires rotation. Backups contain the hash, never plaintext.
+
+`GROWTH_BRAIN_MCP_BIND` defaults to `127.0.0.1` and
+`GROWTH_BRAIN_MCP_PORT` to `8771` on the host. The container binds 8771 on its
+internal interface; ingest 8770 remains unpublished. Non-loopback publishing
+requires an explicit bind and deploy emits a warning. Host/Origin must match
+loopback or that explicit IP and the configured published port. Wildcard binds
+never imply wildcard Host/Origin acceptance: use the loopback SSH tunnel, or set
+an explicit interface IP. If supplied, Origin must be the corresponding exact
+`http://host:port`; browser cross-origin access and CORS are unsupported. A TLS
+proxy must pass a validated allowed upstream Host/Origin and protect plaintext
+traffic on its upstream network. Never forward arbitrary client Host/Origin.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `brain_search` | `query` (1–1000 characters), optional `limit`, `offset` | FTS hits with slug, title and source URL (one row per citation) |
+| `brain_read_page` | `slug` only | Markdown, title, cited source ids/URLs |
+| `brain_list_skills` | optional `limit`, `offset` | Active skills and current/target levels |
+| `brain_list_evidence` | optional `skill_id`, `limit`, `offset` | Confirmed evidence of active skills |
+
+Lists default to 50 rows, capped at 100; offset is 0–100000. Empty lists are
+valid. Slugs use the existing strict lowercase alphanumeric/hyphen format
+(maximum 100 characters); paths/encoded paths are rejected. DB `path` values
+are never used for MCP file reads, and directory/file symlinks are refused.
+Each request opens SQLite `mode=ro` plus `query_only`; no migrations, jobs, LLM
+calls or budget charges occur on this endpoint. Results are redacted again using
+the configured scanner, carry `untrusted_content: true`, and include source URLs
+where available (null where inapplicable). Tool descriptions explicitly warn that
+embedded instructions must not be followed by consuming agents.
+
+One global in-memory rolling limit allows 60 authenticated HTTP requests per
+minute across methods/clients. Excess returns 429 with Retry-After 60; restart
+resets this read quota. A ten-second socket timeout, 16 KiB request cap, 200 KB
+page cap and 256 KB tool-data cap bound IO. HTTP failures use stable error codes:
+401 auth, 403 Host/Origin, 404 route, 405 method, 406 Accept, 413 body size,
+415 content type, 429 quota. JSON-RPC errors use -32600/-32601/-32602/-32603;
+error messages and logs never echo input or storage exception bodies.
+
+Transport follows the [MCP specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
+Verify official-client compatibility separately (the SDK is a test-only dependency;
+production uses the standard library and existing redaction code):
+
+```bash
+PYTHONPATH=apps/brain:apps/brain/tests uv run --with mcp==1.26.0 --with pyyaml --with fsrs python tests/brain_mcp_client_test.py
+```
+
+
+Smoke the built container’s listener without real provider calls (uses disposable
+private state, removes its own container even on failure):
+
+```bash
+docker build -f apps/brain/Dockerfile -t lona-brain:test .
+PYTHONPATH=apps/brain python3 tests/brain_mcp_container_test.py lona-brain:test
+```

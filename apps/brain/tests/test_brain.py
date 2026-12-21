@@ -978,6 +978,9 @@ class Case(unittest.TestCase):
                 raise yaml.YAMLError("sk-sensitive-config-body")
             return original(path, *args, **kwargs)
 
+        from brain.mcp_token import generate
+
+        generate(self.root / "startup")
         with (
             patch.dict(os.environ, ENV, clear=True),
             patch(
