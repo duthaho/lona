@@ -1,7 +1,7 @@
-# Growth Brain — stage 1
+# Growth Brain — capture, wiki and ask
 
 Private capture → redacted source → cited Markdown wiki for the Telegram owner.
-Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–5 and AC17–21. Ask, Skill Map,
+Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–6 and AC17–21. Skill Map,
 evidence, practice, reflection and MCP belong to subsequent issues.
 
 ## Enable and capture
@@ -33,7 +33,8 @@ vault mount. Missing hooks or changed signatures disable it safely. An unavailab
 sidecar consumes brain input and asks the owner to retry; it never falls through
 into Hermes' main agent/session. Ordinary Lona traffic is unchanged.
 
-`GROWTH_BRAIN_MODEL_DISTILL` overrides Hermes' default model; otherwise the main
+`GROWTH_BRAIN_MODEL_DISTILL` and `GROWTH_BRAIN_MODEL_ASK` override Hermes' default
+model independently for each job; otherwise the main
 OpenRouter model and fallback come from `data/hermes/config.yaml`. The sidecar uses
 `OPENROUTER_API_KEY`; no new provider secret is introduced. Other provider transports
 are refused rather than silently billed elsewhere. STT credentials remain in Hermes.
@@ -42,6 +43,46 @@ Set the flag false and rerun `./deploy.sh hermes up` to disable the plugin and s
 the sidecar, retaining all data. The Hermes image tag stays unchanged. Future
 confirmations use the approved text reply-keyboard `✅/❌ <code>` route, because
 custom Telegram callbacks do not reach this hook. Stage 2 owns nonce validation.
+
+## Ask your brain
+
+Send `ask: <question>` or `/b ask <question>` in your private chat. Unprefixed
+questions continue to Lona. Questions are redacted before queueing and are not
+captured as sources or added to the wiki. Empty questions and questions over
+4,000 UTF-8 bytes are rejected. The existing owner gate and ingress quotas apply.
+
+The worker searches the wiki's FTS index using literal Unicode terms, takes up to
+five matching pages and their sources within an 80 KB context budget, and calls
+the shared, tool-free LLM client. No hits returns “Chưa có trong brain của bạn
+(not in your brain yet).” without calling the LLM. Matching pages with insufficient
+information also return that response when the model emits an empty claims array.
+The model follows the question's language, Vietnamese by default.
+
+The output contract is `{"claims":[{"text":"plain text","source_ids":["src_..."]}]}`,
+with at most five short claims, each citing a retrieved source. Unknown citations,
+uncited claims, HTML, Markdown links, schemes, `www.` and `://` in model prose are rejected.
+Domain-like tokens (including `Node.js` and `v.v.`) are defanged as `Node[.]js`
+and `v[.]v.` so the answer remains readable without creating Telegram links.
+The ASCII marker survives the shared NFKC normalization before delivery.
+Every ASCII period between non-whitespace characters is defanged, including IPv4
+and unusual domain labels. Only whole numeric version tokens with up to three
+parts (such as `3.11` or `1.2.3`) are exempt. Scheme syntax is rejected generically
+with `\b[a-z][a-z0-9+.-]*:(?=\S)`; normal labels such as `Lưu ý: ` remain valid.
+Code appends actual page slugs and only the URLs from cited source metadata.
+Telegram uses plain text and disables web previews. A valid citation establishes
+provenance; automated validation cannot prove that every claim follows from its source.
+
+Ask uses the existing monthly budget ledger (`job_kind=ask`), pauses and resumes
+like distillation, and sends the same once-per-month exhaustion notice. A no-hit
+question can still be answered without a model at an exhausted budget. Exact
+replays reuse the durable job/delivery; an edited payload with the same message id
+returns `receipt_conflict`. Provider/validation failures return a body-free error;
+retry using a new Telegram message. Pending questions survive backup/restore and
+restart. Delivery retains the existing at-most-once policy for uncertain sends.
+
+Migration 003 adds `ask_receipts`; its down migration drops only those receipts
+and is intended for disposable verification. Runtime only migrates up. Disable
+the module to roll back application behavior while retaining all data.
 
 ## Storage, redaction and budget
 
@@ -122,7 +163,7 @@ old history. Never paste secrets into logs or support tickets.
 ## Internal API
 
 Port 8770 is internal to Compose, with no host publishing. Hermes has no brain
-data mount. Stage 1 exposes no read endpoints or MCP listener.
+data mount. The module exposes no read endpoints or MCP listener yet.
 
 `POST /v1/inbound` requires `X-Brain-Internal-Token` (constant-time comparison),
 JSON at most 150,000 bytes. Example shape (ids are illustrative):
@@ -137,7 +178,8 @@ JSON at most 150,000 bytes. Example shape (ids are illustrative):
 no transcript and queues an owner-facing error. Text is limited to 100,000 bytes;
 message ids are positive decimal Telegram ids. Message-id replay is idempotent;
 duplicate redacted URLs reuse the source. Responses: 202 with
-`{"accepted":true,"source_id":"src_..."}` for capture, or `accepted` alone for
+`{"accepted":true,"source_id":"src_..."}` for capture,
+`{"accepted":true,"job_id":"job_..."}` for `ask:` / `/b ask` text, or `accepted` alone for
 commands/errors; 401 for bad/missing token, 403 for non-owner, 400 for invalid input,
 409 for conflicting receipt content, 429 for rate limiting, 404 for other routes,
 500 for unexpected storage failure. Errors always have

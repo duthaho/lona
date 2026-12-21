@@ -20,6 +20,19 @@ from .service import Service, Telegram
 from .store import Store
 
 
+def models_for(config, env, kind):
+    primary = (
+        env.get(f"GROWTH_BRAIN_MODEL_{kind.upper()}") or config["model"]["default"]
+    )
+    models = [primary]
+    fallback = config.get("fallback_model", {})
+    if fallback.get("provider", "openrouter") == "openrouter" and fallback.get(
+        "model"
+    ) not in {None, primary}:
+        models.append(fallback["model"])
+    return models
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["serve", "snapshot", "rebuild-index"])
@@ -52,17 +65,8 @@ def main():
             store.rebuild()
             return
         config = yaml.safe_load(Path("/config/hermes.yaml").read_text())
-        model = (
-            os.environ.get("GROWTH_BRAIN_MODEL_DISTILL") or config["model"]["default"]
-        )
         if config["model"].get("provider", "openrouter") != "openrouter":
             raise BrainError("unsupported_provider")
-        fallback = config.get("fallback_model", {})
-        models = [model]
-        if fallback.get("provider", "openrouter") == "openrouter" and fallback.get(
-            "model"
-        ) not in {None, model}:
-            models.append(fallback["model"])
         prices = (
             json.loads((root / "prices.json").read_text())
             if (root / "prices.json").exists()
@@ -70,11 +74,12 @@ def main():
         )
         llm = LLM(
             store,
-            models,
+            models_for(config, os.environ, "distill"),
             os.environ.get("OPENROUTER_API_KEY", ""),
             budget=os.environ.get("GROWTH_BRAIN_MONTHLY_BUDGET_USD", "10"),
             tz=os.environ.get("GROWTH_BRAIN_TZ", "Asia/Ho_Chi_Minh"),
             prices=prices,
+            models_by_kind={"ask": models_for(config, os.environ, "ask")},
         )
         service = Service(
             store,

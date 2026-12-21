@@ -32,7 +32,7 @@ def uid(prefix: str) -> str:
 def migration(db: sqlite3.Connection, direction="up", target=None):
     """Down is for isolated migration verification; runtime only applies up."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    latest = 2
+    latest = 3
     if target is None:
         target = latest if direction == "up" else 0
     if (
@@ -166,6 +166,10 @@ class Store:
         ).hexdigest()
         stamp = now()
         with self.transaction() as db:
+            if db.execute(
+                "SELECT 1 FROM ask_receipts WHERE message_id=?", (message_id,)
+            ).fetchone():
+                raise BrainError("receipt_conflict")
             receipt = db.execute(
                 "SELECT source_id,content_sha256 FROM inbound_receipts WHERE message_id=?",
                 (message_id,),
@@ -251,6 +255,42 @@ class Store:
                 ),
             )
             return source_id
+
+    def enqueue_ask(self, message_id: str, question: str):
+        """Persist only redacted questions; exact retries retain the same job."""
+        question = self.clean(question)
+        if not question.strip() or len(question.encode()) > 4000:
+            raise BrainError("invalid_ask_question")
+        with self.transaction() as db:
+            if db.execute(
+                "SELECT 1 FROM inbound_receipts WHERE message_id=?", (message_id,)
+            ).fetchone():
+                raise BrainError("receipt_conflict")
+            previous = db.execute(
+                "SELECT question,job_id FROM ask_receipts WHERE message_id=?",
+                (message_id,),
+            ).fetchone()
+            if previous:
+                if previous["question"] != question:
+                    raise BrainError("receipt_conflict")
+                return previous["job_id"]
+            job_id, stamp = uid("job_"), now()
+            db.execute(
+                """INSERT INTO jobs (id,kind,payload_json,status,run_after,created_at,updated_at)
+                VALUES (?,'ask',?,'queued',?,?,?)""",
+                (
+                    job_id,
+                    json.dumps({"message_id": message_id, "question": question}),
+                    stamp,
+                    stamp,
+                    stamp,
+                ),
+            )
+            db.execute(
+                "INSERT INTO ask_receipts VALUES (?,?,?)",
+                (message_id, question, job_id),
+            )
+            return job_id
 
     def admit_inbound(self, timestamp: float, per_minute: int, per_day: int):
         """One global owner quota, atomically shared by threads/processes and retained on restart."""

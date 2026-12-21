@@ -62,18 +62,20 @@ class LLM:
         prices=None,
         transport=provider_request,
         clock=None,
+        models_by_kind=None,
     ):
         self.store, self.models, self.key = store, models, key
         self.budget, self.tz = amount(budget), ZoneInfo(tz)
         self.prices, self.transport = prices or {}, transport
         self.clock = clock or (lambda: datetime.now(self.tz))
+        self.models_by_kind = models_by_kind or {}
 
     def month(self):
         return self.clock().astimezone(self.tz).strftime("%Y-%m")
 
     def call(self, job, kind, messages):
         last_error = BrainError("unpriced_model")
-        for model in self.models[:2]:
+        for model in self.models_by_kind.get(kind, self.models)[:2]:
             try:
                 return self._call(job, kind, messages, model)
             except BudgetExhausted:
