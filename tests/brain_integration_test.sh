@@ -74,6 +74,28 @@ skills.distilled(source, 'fixture fact retrieval RAG security agents')
 store.db.execute("UPDATE jobs SET status='done'")
 store.db.execute("UPDATE deliveries SET state='sent'")
 store.enqueue_ask('2', 'fixture')
+# Persist an actual review snapshot, report and proposal before backup.
+from brain.reflect import Reflect
+from brain.llm import LLM
+import json
+from datetime import UTC
+clock = datetime(2030, 9, 1, 12, tzinfo=UTC)
+review = Reflect(store, LLM(store, ['fixture:free'], 'fixture'), skills, clock=lambda: clock)
+review.tick()
+run = store.db.execute("SELECT * FROM reflect_runs WHERE kind='monthly'").fetchone()
+snapshot = json.loads(run['snapshot_json'])
+confirmed = store.db.execute("SELECT id,skill_id FROM evidence WHERE status='confirmed'").fetchone()
+skill = next(s for s in snapshot['skills'] if s['id'] == confirmed['skill_id'])
+# Include confirmed evidence in this isolated snapshot's test period.
+skill['evidence'] = [{'id': confirmed['id'], 'url': 'https://example.com/fixture', 'kind': 'design_doc'}]
+result = {'focus': [{'skill_id': skill['id'], 'action': 'Practice architecture.'}],
+          'levels': [{'skill_id': skill['id'], 'to_level': 3, 'evidence_ids': [confirmed['id']], 'justification': 'Confirmed design evidence.'}]}
+with store.transaction() as db:
+    report = review.render(run, snapshot, result, db)
+    db.execute("UPDATE reflect_runs SET report=?,completed_at=? WHERE id=?", (report, clock.isoformat(), run['id']))
+store.write('reviews/monthly-2030-08.md', report)
+store.commit('Save review fixture')
+store.db.execute("UPDATE jobs SET status='done' WHERE kind IN ('review_weekly','review_monthly')")
 store.snapshot('2026-12-19')
 store.close()
 PY
@@ -92,7 +114,7 @@ store = Store(Path('restored/data/brain'))
 assert len(store.pages()) == 1
 assert 'fixture fact' in store.path('wiki/fixture.md').read_text()
 assert store.db.execute('SELECT count(*) FROM sources').fetchone()[0] == 1
-assert store.db.execute('SELECT count(*) FROM jobs').fetchone()[0] == 2
+assert store.db.execute('SELECT count(*) FROM jobs').fetchone()[0] == 4
 assert store.db.execute("SELECT count(*) FROM skills WHERE status='active'").fetchone()[0] == 8
 assert store.db.execute("SELECT count(*) FROM evidence WHERE status='confirmed'").fetchone()[0] == 1
 assert store.db.execute("SELECT count(*) FROM evidence WHERE status='proposed'").fetchone()[0] == 3
@@ -104,6 +126,20 @@ assert item['reference_answer'] == 'fixture fact'
 assert item['due_at'] == '2030-01-02T01:00:00+00:00'
 assert Card.from_json(item['fsrs_json']).due.isoformat() == item['due_at']
 assert store.db.execute('SELECT count(*) FROM practice_sessions').fetchone()[0] == 1
+assert store.db.execute('SELECT count(*) FROM reflect_runs').fetchone()[0] == 2
+assert store.db.execute('SELECT count(*) FROM reflect_actions').fetchone()[0] == 1
+assert store.db.execute('SELECT status FROM level_changes').fetchone()[0] == 'proposed'
+assert '✅ l' in store.path('reviews/monthly-2030-08.md').read_text()
+# A restored nonce can still be decided by its owner, without generating another review.
+from brain.reflect import Reflect
+from brain.skills import Skills
+from datetime import UTC, datetime
+import re
+review = Reflect(store, Mock(), Skills(store, '1111'), clock=lambda: datetime(2030, 9, 1, 13, tzinfo=UTC))
+code = re.search(r'✅ (l[0-9a-f]{32})', store.path('reviews/monthly-2030-08.md').read_text())[1]
+review.command('13', '✅ ' + code)
+assert store.db.execute('SELECT status FROM level_changes').fetchone()[0] == 'confirmed'
+store.db.execute("UPDATE deliveries SET state='sent'")
 assert 'distill' in store.git('log', '--format=%s')
 store.rebuild()
 source = store.db.execute('SELECT id FROM sources').fetchone()[0]

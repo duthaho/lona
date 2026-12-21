@@ -19,6 +19,11 @@ levels and evidence, and `evidence: <url> <skill>` for manual links. Automatic
 evidence requires owner confirmation. Optional GitHub polling uses
 `GROWTH_BRAIN_GITHUB_USER`, `GROWTH_BRAIN_GITHUB_REPOS` and the dedicated read-only
 `GROWTH_BRAIN_GITHUB_TOKEN`; see the module README for commands and setup.
+Weekly reviews arrive on Sunday and monthly reviews on the first day of the month,
+at the configured time/timezone. Reports are saved under `vault/reviews/`; proposed
+level changes require owner confirmation with `✅/❌ <code>`. Configure
+`GROWTH_BRAIN_WEEKLY_REVIEW_TIME`, `GROWTH_BRAIN_MONTHLY_REVIEW_TIME` and
+`GROWTH_BRAIN_MODEL_REVIEW` in `.env`.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
