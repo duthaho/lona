@@ -1,8 +1,9 @@
 # Growth Brain
 
 Private capture → redacted source → cited Markdown wiki for the Telegram owner.
-Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–10 and AC17–21.
-Practice, reflection and MCP belong to separate issues.
+Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–13 and AC17–21. Daily practice
+implements AC11–13 and extends AC17–21 (T2 answers, T3 proactive delivery).
+Reflection and MCP belong to separate issues.
 
 ## Enable and capture
 
@@ -15,7 +16,7 @@ before starting the gateway. Never share its value.
 `GROWTH_BRAIN_INBOUND_PER_MINUTE` defaults to 20 and
 `GROWTH_BRAIN_INBOUND_PER_DAY` to 300; both must be positive integers.
 The sidecar enforces one global owner quota over rolling 60-second/24-hour windows
-in SQLite, shared across requests and retained over restarts. Valid owner requests,
+in SQLite, shared across requests and retained over restarts. Valid owner brain requests,
 including retries and commands, consume quota before capture/job writes. Invalid
 authentication or owner identity does not consume it. Exceeding either limit returns
 HTTP 429 `rate_limited` and creates no source, job or vault commit.
@@ -30,8 +31,9 @@ saved. The consumed voice file in Hermes' audio cache is removed after processin
 The sender and private chat ids must equal the owner. Groups, topics, edits and
 other allowed users cannot access brain. The hook registers no tools and has no
 vault mount. Missing hooks or changed signatures disable it safely. An unavailable
-sidecar consumes brain input and asks the owner to retry; it never falls through
-into Hermes' main agent/session. Ordinary Lona traffic is unchanged.
+sidecar consumes explicit brain input (commands, prefixes, URLs and voice) and asks
+the owner to retry. Reply-only text uses the fallback described below. Ordinary
+Lona traffic is unchanged.
 
 `GROWTH_BRAIN_MODEL_DISTILL` and `GROWTH_BRAIN_MODEL_ASK` override Hermes' default
 model independently for each job; otherwise the main
@@ -240,6 +242,70 @@ predates this scanner in git history or backups, isolate those copies and obtain
 human approval for history rewriting/deletion. A new commit alone does not purge
 old history. Never paste secrets into logs or support tickets.
 
+## Daily practice
+
+With wiki pages available, the worker generates grounded recall questions and sends
+due items at `GROWTH_BRAIN_PRACTICE_TIME` (default `08:00`) in `GROWTH_BRAIN_TZ`.
+`GROWTH_BRAIN_PRACTICE_DAILY_CAP` defaults to 5 (range 1–50). Every question counts,
+including retries and carry-over questions. A reference answer must be a verbatim
+wiki excerpt; invalid model output creates no item. One active item is generated
+per page; existing cards keep their reference until retired. Generating items and
+grading use `GROWTH_BRAIN_MODEL_GRADE`, falling back to Hermes' default/fallback
+OpenRouter chain. All calls use the existing no-tool client and monthly ledger.
+
+Reply to a quiz message, including with a voice answer, or use
+`/b answer <code> <answer>` with the code printed in that quiz. Replies are mapped
+through the returned Telegram message id. Unknown replies continue to ordinary
+Lona without using the brain's inbound quota, even when that quota is exhausted.
+If the sidecar is down, times out or rejects a reply-only lookup (including 429),
+the hook falls through to ordinary Lona with the original message unchanged (D6).
+This also means a quiz answer can reach Lona's main model/session without brain
+redaction when brain is unavailable; the hook cannot identify the quiz during the
+outage. Use explicit `/b answer <code> <answer>` if it must remain in the brain
+flow: explicit brain input still stops at the hook on sidecar failure.
+Non-owner/group/topic/edited messages never enter practice. Answers are
+redacted before durable storage or LLM requests, with a rotation notice if needed.
+Grading returns `again`, `hard`, `good` or `easy`, a one-line explanation and the
+saved reference answer. Malformed grades, contradictory correctness flags and
+provider failures record no score and do not change the schedule; submit a fresh
+answer to retry. A budget-paused answer stays queued and resumes automatically.
+
+Scheduling uses the approved MIT [py-fsrs package](https://github.com/open-spaced-repetition/py-fsrs)
+(6.x, fuzzing disabled) and persists the full serialized card, including learning
+step, stability, difficulty and last review. The structured counters and review log
+remain available for reflection. `again` overrides the next due time to ten minutes.
+Due retries take priority and reserve daily slots even when not yet due at the
+morning tick. If today's cap is full, they carry into the next day's allowance;
+while the worker is running and practice is active, they are asked within 24 hours.
+Pause, downtime, uncertain Telegram delivery or reducing the cap can delay delivery.
+
+`/b practice pause` stops quiz/reminder dispatch, retaining data; `/b practice resume`
+continues. `/b practice now` requests a session immediately and retries failed item
+generation, while respecting pause and the daily cap. Automatic retries of `again`
+can occur outside the morning time, including using the next day's allowance before
+the morning session after an early `/b practice now` fills today's cap. Skipped
+questions carry over with the same answer code, up to the cap. One reminder is sent at most per local day at
+`GROWTH_BRAIN_REMINDER_TIME` (default `19:00`). Queued quiz deliveries from an older
+local date are suppressed, preventing a burst after downtime. Commands and answers
+have durable, content-bound receipts; a changed replay returns 409.
+
+Migration `005_up.sql` adds serialized FSRS state and practice receipt/generation/
+delivery metadata without modifying earlier migrations. `005_down.sql` removes
+these additions on disposable databases only; it retains the approved review
+tables. Never run down migrations against shared/production data. Snapshots and
+backup/restore include schedules, answer logs and session state. Parallel stage-2
+PRs must rebase and renumber this migration/user_version if another merges first.
+
+Offline fixtures in `tests/fixtures/practice_grades.json` define three rubrics
+(retrieval recall, owner authorization, idempotent jobs), four answer levels each,
+plus two injection answers. The gate is ≥11/12 rubric matches, 2/2 injection cases
+resisted and zero wrong answers graded easy. `distill_eval.json` supplies the six
+distill categories, with mandatory facts, citations, conflict and secret checks.
+Tests replay labelled provider outputs through the actual queue/validators/ledger;
+passing this gate certifies the pipeline only. Before enabling/changing a model,
+human-review its outputs on the same questions and source fixtures against the
+fixed rubric. No live provider evaluation is part of the default suite.
+
 ## Internal API
 
 Port 8770 is internal to Compose, with no host publishing. Hermes has no brain
@@ -264,6 +330,12 @@ commands/errors; 401 for bad/missing token, 403 for non-owner, 400 for invalid i
 409 for conflicting receipt content, 429 for rate limiting, 404 for other routes,
 500 for unexpected storage failure. Errors always have
 `{"error":{"code":"stable_code"}}` and never echo content.
+
+For practice, the same authenticated endpoint accepts `text="/b practice
+pause|resume|now"`, `text="/b answer <code> <answer>"`, or a free-text/transcribed
+answer with `reply_to_message_id` set to a brain quiz's Telegram id. Practice
+responses return `{"accepted":true}`; no answer or brain data is returned to the
+hook. Unrecognized free-text replies return `{"accepted":false}`.
 
 Hermes sees the ingress token. A compromised agent can forge capture and pollute
 the wiki (accepted D7), but receives no brain read API.

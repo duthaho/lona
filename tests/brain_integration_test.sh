@@ -47,6 +47,8 @@ PY
 # Seed real Markdown, git history, queue and DB state. All provider calls remain stubbed.
 PYTHONPATH=apps/brain python3 - <<'PY'
 from pathlib import Path
+from datetime import datetime
+from fsrs import Card
 from brain.store import Store
 from brain.skills import Skills
 from brain.wiki import apply
@@ -54,6 +56,13 @@ store = Store(Path('data/brain'))
 source = store.capture('1', 'note', 'fixture fact retrieval RAG security agents', None, False)
 apply({'summary': 'fixture', 'pages': [{'slug': 'fixture', 'title': 'Fixture', 'aliases': [],
        'sources': [source], 'markdown': f'fixture fact [^{source}]', 'contradictions': []}]}, store, source)
+page = store.db.execute('SELECT id FROM wiki_pages').fetchone()[0]
+due = '2030-01-02T01:00:00+00:00'
+card = Card(due=datetime.fromisoformat(due))
+store.db.execute("""INSERT INTO review_items
+    (id,page_id,question,reference_answer,state,due_at,created_at,fsrs_json)
+    VALUES ('restore-item',?,'Question?','fixture fact','new',?,?,?)""", (page,due,due,card.to_json()))
+store.db.execute("INSERT INTO practice_sessions VALUES ('2030-01-01',?,'[\"restore-item\"]',NULL)", (due,))
 skills = Skills(store, '1111')
 skills.command('10', '/b onboard')
 import re
@@ -75,6 +84,7 @@ mkdir restored
 tar xzf "$archive" -C restored
 PYTHONPATH=apps/brain python3 - <<'PY'
 from pathlib import Path
+from fsrs import Card
 from unittest.mock import Mock
 from brain.service import Service
 from brain.store import Store
@@ -89,6 +99,11 @@ assert store.db.execute("SELECT count(*) FROM evidence WHERE status='proposed'")
 assert store.db.execute('SELECT count(*) FROM skill_actions').fetchone()[0] == 4
 assert store.path('skills/skill-map.md').is_file()
 assert store.db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+item = store.db.execute("SELECT * FROM review_items WHERE id='restore-item'").fetchone()
+assert item['reference_answer'] == 'fixture fact'
+assert item['due_at'] == '2030-01-02T01:00:00+00:00'
+assert Card.from_json(item['fsrs_json']).due.isoformat() == item['due_at']
+assert store.db.execute('SELECT count(*) FROM practice_sessions').fetchone()[0] == 1
 assert 'distill' in store.git('log', '--format=%s')
 store.rebuild()
 source = store.db.execute('SELECT id FROM sources').fetchone()[0]

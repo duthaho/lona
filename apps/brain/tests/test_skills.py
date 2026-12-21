@@ -501,7 +501,7 @@ class SkillsCase(SkillFixture):
         migration(db, "down", 3)
         self.assertEqual(3, db.execute("PRAGMA user_version").fetchone()[0])
         migration(db)
-        self.assertEqual(4, db.execute("PRAGMA user_version").fetchone()[0])
+        self.assertEqual(5, db.execute("PRAGMA user_version").fetchone()[0])
         migration(db, "down")
         db.close()
 
