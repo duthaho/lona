@@ -30,6 +30,10 @@ def display_url(value):
     return quote(value, safe=":/?#@%=&+;,~-._")
 
 
+MAX_ATTEMPTS = 3
+RETRY_DELAY_SECONDS = 60
+
+
 class Reflect:
     def __init__(
         self,
@@ -120,6 +124,16 @@ class Reflect:
     def tick(self):
         local = self.clock().astimezone(self.tz)
         with self.store.transaction() as db:
+            # Retry the existing period job, including on days with no new review due.
+            stamp = self.stamp()
+            db.execute(
+                """UPDATE jobs SET status='queued',updated_at=?
+                WHERE kind IN ('review_weekly','review_monthly') AND status='failed'
+                  AND attempts<? AND run_after<=?
+                  AND EXISTS (SELECT 1 FROM reflect_runs r
+                              WHERE r.id=jobs.id AND r.completed_at IS NULL)""",
+                (stamp, MAX_ATTEMPTS, stamp),
+            )
             for kind in ("weekly", "monthly"):
                 if (kind == "weekly" and local.weekday() != 6) or (
                     kind == "monthly" and local.day != 1
@@ -159,6 +173,30 @@ class Reflect:
                         stamp,
                         stamp,
                     ),
+                )
+
+    def failed(self, job):
+        """Back off failed attempts; notify only after the bounded retry allowance."""
+        with self.store.transaction() as db:
+            row = db.execute(
+                """SELECT j.attempts FROM jobs j JOIN reflect_runs r ON r.id=j.id
+                WHERE j.id=? AND j.status='failed' AND r.completed_at IS NULL""",
+                (job["id"],),
+            ).fetchone()
+            if not row:
+                return
+            if row["attempts"] < MAX_ATTEMPTS:
+                due = self.clock() + timedelta(
+                    seconds=RETRY_DELAY_SECONDS * 2 ** max(0, row["attempts"] - 1)
+                )
+                db.execute(
+                    "UPDATE jobs SET run_after=?,updated_at=? WHERE id=?",
+                    (due.astimezone(UTC).isoformat(), self.stamp(), job["id"]),
+                )
+            else:
+                self.store.delivery(
+                    "reflect-error:" + job["id"],
+                    f"Review chưa xử lý được sau {MAX_ATTEMPTS} lần thử. Không áp dụng đổi level; kiểm tra trạng thái job.",
                 )
 
     def validate(self, result, snapshot, kind):

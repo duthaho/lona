@@ -290,12 +290,8 @@ class Service:
                     and self.practice
                 ):
                     self.practice.failed(job)
-                if job["kind"] in {"review_weekly", "review_monthly"}:
-                    with self.store.lock:
-                        self.store.delivery(
-                            "reflect-error:" + job["id"],
-                            "Review chưa xử lý được. Không áp dụng đổi level; kiểm tra trạng thái job trước khi thử lại.",
-                        )
+                if self.reflect and job["kind"] in {"review_weekly", "review_monthly"}:
+                    self.reflect.failed(job)
             except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
                 with self.store.transaction() as db:
                     db.execute(
@@ -322,12 +318,8 @@ class Service:
                     and self.practice
                 ):
                     self.practice.failed(job)
-                if job["kind"] in {"review_weekly", "review_monthly"}:
-                    with self.store.lock:
-                        self.store.delivery(
-                            "reflect-error:" + job["id"],
-                            "Review chưa xử lý được. Không áp dụng đổi level; kiểm tra trạng thái job trước khi thử lại.",
-                        )
+                if self.reflect and job["kind"] in {"review_weekly", "review_monthly"}:
+                    self.reflect.failed(job)
         self.flush()
         return job is not None
 

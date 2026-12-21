@@ -165,8 +165,13 @@ owner only, with web previews disabled. Reports record proposals as issued;
 `level_changes` records their later decisions. SQLite snapshots and normal backup
 include reports, frozen statistics, pending jobs and confirmation state. Telegram
 has no idempotency key: uncertain sends are not replayed automatically, matching
-existing delivery behavior. A failed model validation or storage operation marks
-the job failed; inspect its sanitized `last_error` before an operator retries it.
+existing delivery behavior. Failed review jobs retry the same frozen period up to
+three total attempts, with 60-second then 120-second backoff persisted in `run_after`.
+Retries also run outside the scheduled review day and survive restarts. A saved
+report/proposal is reused without another model call or duplicate nonce. Only when
+the third attempt fails does the owner receive one error notice; exhausted jobs
+remain failed with a sanitized `last_error` for diagnosis. Budget-paused jobs retain
+the existing budget resume flow and do not trigger an error notice.
 Migration 006 adds reflection run/action tables only; its down script drops those
 operational records on an isolated test database, preserving existing level history.
 

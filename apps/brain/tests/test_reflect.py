@@ -98,6 +98,8 @@ class ReflectTests(unittest.TestCase):
                     "justification": "Design doc đã được xác nhận là evidence.",
                 }
             ]
+        if isinstance(self.output, Exception):
+            raise self.output
         if self.output is not None:
             result = self.output
         return {
@@ -403,19 +405,36 @@ class ReflectTests(unittest.TestCase):
 
     def test_vault_failure_retry_reuses_report_and_proposal(self):
         self.seed()
-        self.reflect.tick()
+        self.build(weekly_time="23:00")  # Isolate the monthly job.
+        with patch.object(
+            self.store, "commit", side_effect=BrainError("vault_git_failed")
+        ):
+            self.service.tick()
         job = self.store.db.execute(
             "SELECT * FROM jobs WHERE kind='review_monthly'"
         ).fetchone()
-        with (
-            patch.object(
-                self.store, "commit", side_effect=BrainError("vault_git_failed")
-            ),
-            self.assertRaises(BrainError),
-        ):
-            self.reflect.process(job)
-        self.reflect.process(job)
+        self.assertEqual(job["status"], "failed")
+        report = self.store.db.execute("SELECT report FROM reflect_runs").fetchone()[0]
+        self.assertIsNotNone(report)
+        self.assertEqual(self.sent, [])
+        # Backoff and frozen state survive an actual worker/store restart.
+        self.store.close()
+        self.store = Store(self.root / "original")
+        self.llm.store = self.store
+        self.build(weekly_time="23:00")
+        self.drain()
         self.assertEqual(len(self.calls), 1)
+        self.clock += timedelta(minutes=1)
+        self.drain()
+        job = self.store.db.execute(
+            "SELECT * FROM jobs WHERE kind='review_monthly'"
+        ).fetchone()
+        self.assertEqual((job["status"], job["attempts"]), ("done", 2))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(
+            self.store.db.execute("SELECT report FROM reflect_runs").fetchone()[0],
+            report,
+        )
         self.assertEqual(
             self.store.db.execute("SELECT COUNT(*) FROM level_changes").fetchone()[0], 1
         )
@@ -423,6 +442,138 @@ class ReflectTests(unittest.TestCase):
             self.store.db.execute("SELECT COUNT(*) FROM reflect_actions").fetchone()[0],
             1,
         )
+        self.assertEqual(
+            len([s for s in self.sent if s.startswith("Monthly review")]), 1
+        )
+        self.service.inbound(inbound("1", "✅ " + self.code()))
+        self.assertEqual(self.level(), 3)
+
+    def test_provider_failure_retries_both_periods_outside_scheduled_day(self):
+        self.seed()
+        self.output = BrainError("llm_unavailable")
+        self.drain()
+        jobs = self.store.db.execute("SELECT * FROM jobs").fetchall()
+        self.assertEqual(len(jobs), 2)
+        self.assertTrue(
+            all(j["status"] == "failed" and j["attempts"] == 1 for j in jobs)
+        )
+        self.assertTrue(
+            all(
+                datetime.fromisoformat(j["run_after"])
+                == self.clock + timedelta(seconds=60)
+                for j in jobs
+            )
+        )
+        self.assertEqual(self.sent, [])
+        snapshots = list(
+            self.store.db.execute("SELECT snapshot_json FROM reflect_runs ORDER BY id")
+        )
+        self.output = None
+        self.clock += timedelta(days=1)  # Monday, not the first of the month.
+        self.drain()
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.sent), 2)
+        self.assertTrue(
+            all(
+                j["status"] == "done" and j["attempts"] == 2
+                for j in self.store.db.execute("SELECT * FROM jobs")
+            )
+        )
+        self.assertEqual(
+            list(
+                self.store.db.execute(
+                    "SELECT snapshot_json FROM reflect_runs ORDER BY id"
+                )
+            ),
+            snapshots,
+        )
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM level_changes").fetchone()[0], 1
+        )
+        self.assertEqual(self.level(), 2)
+        self.drain()
+        self.assertEqual(len(self.sent), 2)
+
+    def test_invalid_output_exhausts_three_attempts_with_backoff_and_one_notice(self):
+        self.seed()
+        self.build(weekly_time="23:00")
+        self.output = {}
+        self.drain()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.sent, [])
+        self.clock += timedelta(seconds=59)
+        self.drain()
+        self.assertEqual(len(self.calls), 1)
+        self.clock += timedelta(seconds=1)
+        self.drain()
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.sent, [])
+        job = self.store.db.execute("SELECT * FROM jobs").fetchone()
+        self.assertEqual(job["attempts"], 2)
+        self.assertEqual(
+            datetime.fromisoformat(job["run_after"]),
+            self.clock + timedelta(seconds=120),
+        )
+        self.clock += timedelta(seconds=119)
+        self.drain()
+        self.assertEqual(len(self.calls), 2)
+        self.clock += timedelta(seconds=1)
+        self.drain()
+        job = self.store.db.execute("SELECT * FROM jobs").fetchone()
+        self.assertEqual(
+            (job["status"], job["attempts"], job["last_error"]),
+            ("failed", 3, "invalid_reflect_output"),
+        )
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("sau 3 lần thử", self.sent[0])
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM level_changes").fetchone()[0], 0
+        )
+        self.store.close()
+        self.store = Store(self.root / "original")
+        self.llm.store = self.store
+        self.clock += timedelta(days=1)
+        self.build(weekly_time="23:00")
+        self.drain()
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.level(), 2)
+
+    def test_unexpected_failure_uses_same_retry_policy_without_leaking_payload(self):
+        self.seed()
+        self.build(weekly_time="23:00")
+        self.output = RuntimeError("private provider payload")
+        self.drain()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(
+            self.store.db.execute("SELECT last_error FROM jobs").fetchone()[0],
+            "processing_failed",
+        )
+        self.output = None
+        self.clock += timedelta(minutes=1)
+        self.drain()
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0].startswith("Monthly review"))
+        self.assertEqual(
+            self.store.db.execute("SELECT status FROM jobs").fetchone()[0], "done"
+        )
+        self.assertNotIn(
+            "private provider payload", "\n".join(self.store.db.iterdump())
+        )
+
+    def test_completed_review_is_not_retried_or_reported_as_error(self):
+        self.seed()
+        self.build(weekly_time="23:00")
+        self.drain()
+        self.store.db.execute("UPDATE jobs SET status='failed'")
+        job = self.store.db.execute("SELECT * FROM jobs").fetchone()
+        self.reflect.failed(job)
+        self.clock += timedelta(minutes=10)
+        self.drain()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0].startswith("Monthly review"))
 
     def test_period_filters_and_practice_activity_through_page_evidence(self):
         self.seed()
