@@ -13,7 +13,7 @@ dependencies = ["PyYAML>=6.0.1,<7"]
 brain = "brain.__main__:main"
 
 [tool.setuptools.package-data]
-brain = ["migrations/*.sql", "redaction.yaml"]
+brain = ["migrations/*.sql", "redaction.yaml", "skill-map-starter.yaml"]
 
 [tool.setuptools.packages.find]
 include = ["brain*"]

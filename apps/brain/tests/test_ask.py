@@ -536,7 +536,7 @@ class AskTests(unittest.TestCase):
         try:
             migration(db, target=2)
             db.execute("INSERT INTO settings VALUES ('fixture','retained')")
-            migration(db)
+            migration(db, target=3)
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
             migration(db, "down", target=2)
             self.assertEqual(

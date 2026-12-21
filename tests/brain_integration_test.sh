@@ -48,12 +48,22 @@ PY
 PYTHONPATH=apps/brain python3 - <<'PY'
 from pathlib import Path
 from brain.store import Store
+from brain.skills import Skills
 from brain.wiki import apply
 store = Store(Path('data/brain'))
-source = store.capture('1', 'note', 'fixture fact', None, False)
+source = store.capture('1', 'note', 'fixture fact retrieval RAG security agents', None, False)
 apply({'summary': 'fixture', 'pages': [{'slug': 'fixture', 'title': 'Fixture', 'aliases': [],
        'sources': [source], 'markdown': f'fixture fact [^{source}]', 'contradictions': []}]}, store, source)
+skills = Skills(store, '1111')
+skills.command('10', '/b onboard')
+import re
+draft = store.db.execute("SELECT text FROM deliveries WHERE id='command:10'").fetchone()[0]
+code = re.search(r'✅ (e[0-9a-f]{32})', draft)[1]
+skills.command('11', '✅ ' + code)
+skills.command('12', 'evidence: https://example.com/fixture Retrieval')
+skills.distilled(source, 'fixture fact retrieval RAG security agents')
 store.db.execute("UPDATE jobs SET status='done'")
+store.db.execute("UPDATE deliveries SET state='sent'")
 store.enqueue_ask('2', 'fixture')
 store.snapshot('2026-12-19')
 store.close()
@@ -73,6 +83,11 @@ assert len(store.pages()) == 1
 assert 'fixture fact' in store.path('wiki/fixture.md').read_text()
 assert store.db.execute('SELECT count(*) FROM sources').fetchone()[0] == 1
 assert store.db.execute('SELECT count(*) FROM jobs').fetchone()[0] == 2
+assert store.db.execute("SELECT count(*) FROM skills WHERE status='active'").fetchone()[0] == 8
+assert store.db.execute("SELECT count(*) FROM evidence WHERE status='confirmed'").fetchone()[0] == 1
+assert store.db.execute("SELECT count(*) FROM evidence WHERE status='proposed'").fetchone()[0] == 3
+assert store.db.execute('SELECT count(*) FROM skill_actions').fetchone()[0] == 4
+assert store.path('skills/skill-map.md').is_file()
 assert store.db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 assert 'distill' in store.git('log', '--format=%s')
 store.rebuild()

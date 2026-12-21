@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 
 from .api import server
+from .github import GitHub, GitHubPoller
 from .llm import LLM
 from .security import BrainError, load_patterns, owner_id, redact
 from .service import Service, Telegram
@@ -89,6 +90,22 @@ def main():
             per_minute=int(os.environ.get("GROWTH_BRAIN_INBOUND_PER_MINUTE", "20")),
             per_day=int(os.environ.get("GROWTH_BRAIN_INBOUND_PER_DAY", "300")),
         )
+        github_user = os.environ.get("GROWTH_BRAIN_GITHUB_USER", "")
+        github_repos = os.environ.get("GROWTH_BRAIN_GITHUB_REPOS", "")
+        if bool(github_user) != bool(github_repos):
+            raise BrainError("invalid_github_configuration")
+        if github_user and github_repos:
+            github_token = os.environ.get("GROWTH_BRAIN_GITHUB_TOKEN", "")
+            if github_token and github_token == os.environ.get("GITHUB_TOKEN"):
+                raise BrainError("dedicated_github_token_required")
+            service.github = GitHubPoller(
+                service.skills,
+                GitHub(
+                    github_user,
+                    [r.strip() for r in github_repos.split(",") if r.strip()],
+                    github_token,
+                ),
+            )
         httpd = server(service, token)
         stopped = threading.Event()
 
