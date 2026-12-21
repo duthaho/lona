@@ -1,3 +1,3 @@
-DROP TABLE skill_command_receipts;
-DROP TABLE skill_actions;
+-- Disposable migration verification only; runtime never removes ask history.
+DROP TABLE ask_receipts;
 PRAGMA user_version=2;

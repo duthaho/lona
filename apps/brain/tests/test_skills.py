@@ -498,12 +498,20 @@ class SkillsCase(SkillFixture):
             restored.close()
         db = sqlite3.connect(":memory:")
         migration(db)
-        migration(db, "down", 2)
-        self.assertEqual(2, db.execute("PRAGMA user_version").fetchone()[0])
-        migration(db)
+        migration(db, "down", 3)
         self.assertEqual(3, db.execute("PRAGMA user_version").fetchone()[0])
+        migration(db)
+        self.assertEqual(4, db.execute("PRAGMA user_version").fetchone()[0])
         migration(db, "down")
         db.close()
+
+    def test_ask_and_skill_command_cannot_share_message_id(self):
+        self.service.inbound(inbound("700", "ask: retrieval"))
+        with self.assertRaisesRegex(BrainError, "receipt_conflict"):
+            self.service.inbound(inbound("700", "/b skills"))
+        self.service.inbound(inbound("701", "/b skills"))
+        with self.assertRaisesRegex(BrainError, "receipt_conflict"):
+            self.service.inbound(inbound("701", "ask: retrieval"))
 
 
 class GitHubCase(SkillFixture):

@@ -298,7 +298,9 @@ class Skills:
         fingerprint = hashlib.sha256(text.encode()).hexdigest()
         with self.store.transaction():
             if self.store.db.execute(
-                "SELECT 1 FROM inbound_receipts WHERE message_id=?", (message_id,)
+                """SELECT 1 FROM inbound_receipts WHERE message_id=:id
+                UNION ALL SELECT 1 FROM ask_receipts WHERE message_id=:id""",
+                {"id": message_id},
             ).fetchone():
                 raise BrainError("receipt_conflict")
             receipt = self.store.db.execute(
