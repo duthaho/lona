@@ -14,11 +14,25 @@ from pathlib import Path
 import yaml
 
 from .api import server
+from .github import GitHub, GitHubPoller
 from .llm import LLM
 from .practice import Practice
 from .security import BrainError, load_patterns, owner_id, redact
 from .service import Service, Telegram
 from .store import Store
+
+
+def models_for(config, env, kind):
+    primary = (
+        env.get(f"GROWTH_BRAIN_MODEL_{kind.upper()}") or config["model"]["default"]
+    )
+    models = [primary]
+    fallback = config.get("fallback_model", {})
+    if fallback.get("provider", "openrouter") == "openrouter" and fallback.get(
+        "model"
+    ) not in {None, primary}:
+        models.append(fallback["model"])
+    return models
 
 
 def main():
@@ -53,17 +67,8 @@ def main():
             store.rebuild()
             return
         config = yaml.safe_load(Path("/config/hermes.yaml").read_text())
-        model = (
-            os.environ.get("GROWTH_BRAIN_MODEL_DISTILL") or config["model"]["default"]
-        )
         if config["model"].get("provider", "openrouter") != "openrouter":
             raise BrainError("unsupported_provider")
-        fallback = config.get("fallback_model", {})
-        models = [model]
-        if fallback.get("provider", "openrouter") == "openrouter" and fallback.get(
-            "model"
-        ) not in {None, model}:
-            models.append(fallback["model"])
         prices = (
             json.loads((root / "prices.json").read_text())
             if (root / "prices.json").exists()
@@ -71,22 +76,16 @@ def main():
         )
         llm = LLM(
             store,
-            models,
+            models_for(config, os.environ, "distill"),
             os.environ.get("OPENROUTER_API_KEY", ""),
             budget=os.environ.get("GROWTH_BRAIN_MONTHLY_BUDGET_USD", "10"),
             tz=os.environ.get("GROWTH_BRAIN_TZ", "Asia/Ho_Chi_Minh"),
             prices=prices,
+            models_by_kind={"ask": models_for(config, os.environ, "ask")},
         )
-        grade_models = [
-            os.environ.get("GROWTH_BRAIN_MODEL_GRADE") or config["model"]["default"]
-        ]
-        if fallback.get("provider", "openrouter") == "openrouter" and fallback.get(
-            "model"
-        ) not in {None, grade_models[0]}:
-            grade_models.append(fallback["model"])
         practice_llm = LLM(
             store,
-            grade_models,
+            models_for(config, os.environ, "grade"),
             os.environ.get("OPENROUTER_API_KEY", ""),
             budget=os.environ.get("GROWTH_BRAIN_MONTHLY_BUDGET_USD", "10"),
             tz=os.environ.get("GROWTH_BRAIN_TZ", "Asia/Ho_Chi_Minh"),
@@ -109,6 +108,22 @@ def main():
             per_minute=int(os.environ.get("GROWTH_BRAIN_INBOUND_PER_MINUTE", "20")),
             per_day=int(os.environ.get("GROWTH_BRAIN_INBOUND_PER_DAY", "300")),
         )
+        github_user = os.environ.get("GROWTH_BRAIN_GITHUB_USER", "")
+        github_repos = os.environ.get("GROWTH_BRAIN_GITHUB_REPOS", "")
+        if bool(github_user) != bool(github_repos):
+            raise BrainError("invalid_github_configuration")
+        if github_user and github_repos:
+            github_token = os.environ.get("GROWTH_BRAIN_GITHUB_TOKEN", "")
+            if github_token and github_token == os.environ.get("GITHUB_TOKEN"):
+                raise BrainError("dedicated_github_token_required")
+            service.github = GitHubPoller(
+                service.skills,
+                GitHub(
+                    github_user,
+                    [r.strip() for r in github_repos.split(",") if r.strip()],
+                    github_token,
+                ),
+            )
         httpd = server(service, token)
         stopped = threading.Event()
 

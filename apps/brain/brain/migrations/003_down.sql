@@ -1,6 +1,3 @@
-DROP INDEX review_unanswered;
-DROP TABLE practice_deliveries;
-DROP TABLE practice_generation;
-DROP TABLE practice_receipts;
-ALTER TABLE review_items DROP COLUMN fsrs_json;
+-- Disposable migration verification only; runtime never removes ask history.
+DROP TABLE ask_receipts;
 PRAGMA user_version=2;

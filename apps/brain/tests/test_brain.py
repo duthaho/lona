@@ -1213,7 +1213,7 @@ class FetchAndMigrationTests(unittest.TestCase):
         db = sqlite3.connect(":memory:", isolation_level=None)
         db.execute("PRAGMA foreign_keys=ON")
         migration(db)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
         migration(db, "down")
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
         self.assertFalse(

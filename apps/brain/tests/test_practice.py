@@ -651,17 +651,17 @@ class PracticeTests(unittest.TestCase):
             thread.join()
             httpd.server_close()
 
-    def test_migration_003_populated_up_down_up_and_config_validation(self):
+    def test_migration_005_populated_up_down_up_and_config_validation(self):
         self.seed()
         self.drain()
         db = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(db.close)
         db.execute("PRAGMA foreign_keys=ON")
-        migration(db, target=2)
+        migration(db, target=4)
         db.execute("INSERT INTO settings VALUES ('practice_paused','true')")
         migration(db)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
-        migration(db, "down", target=2)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+        migration(db, "down", target=4)
         self.assertEqual(db.execute("SELECT value FROM settings").fetchone()[0], "true")
         migration(db)
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")

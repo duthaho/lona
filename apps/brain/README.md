@@ -1,9 +1,9 @@
 # Growth Brain
 
 Private capture → redacted source → cited Markdown wiki for the Telegram owner.
-Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–5 and AC17–21. Ask, Skill Map,
-evidence, reflection and MCP belong to subsequent issues. Daily practice implements
-AC11–13 and extends AC17–21 (T2 answers, T3 proactive delivery).
+Contract: [DUTH-277](../../docs/specs/DUTH-277.md), AC1–13 and AC17–21. Daily practice
+implements AC11–13 and extends AC17–21 (T2 answers, T3 proactive delivery).
+Reflection and MCP belong to separate issues.
 
 ## Enable and capture
 
@@ -35,15 +35,132 @@ sidecar consumes explicit brain input (commands, prefixes, URLs and voice) and a
 the owner to retry. Reply-only text uses the fallback described below. Ordinary
 Lona traffic is unchanged.
 
-`GROWTH_BRAIN_MODEL_DISTILL` overrides Hermes' default model; otherwise the main
+`GROWTH_BRAIN_MODEL_DISTILL` and `GROWTH_BRAIN_MODEL_ASK` override Hermes' default
+model independently for each job; otherwise the main
 OpenRouter model and fallback come from `data/hermes/config.yaml`. The sidecar uses
 `OPENROUTER_API_KEY`; no new provider secret is introduced. Other provider transports
 are refused rather than silently billed elsewhere. STT credentials remain in Hermes.
 
 Set the flag false and rerun `./deploy.sh hermes up` to disable the plugin and stop
-the sidecar, retaining all data. The Hermes image tag stays unchanged. Future
-confirmations use the approved text reply-keyboard `✅/❌ <code>` route, because
-custom Telegram callbacks do not reach this hook. Stage 2 owns nonce validation.
+the sidecar, retaining all data. The Hermes image tag stays unchanged.
+
+## Skill Map and evidence (AC7–10)
+
+`/b onboard` proposes the deterministic template in
+`config/brain/skill-map-starter.yaml`, without an LLM call. Send `✅ <code>` to
+accept or `❌ <code>` to reject. `/b skills` shows active skills, levels 1–5,
+confirmed evidence counts, last evidence activity and the three largest target
+level gaps. The generated view is versioned at `vault/skills/skill-map.md`.
+Use quotes for names containing spaces:
+
+```text
+/b skill add staff "Technical Writing"
+/b skill add ai_agents "Agent Memory"
+/b skill rename "Technical Writing" "Technical Communication"
+/b skill level "Technical Communication" 3
+/b skill rm "Agent Memory"
+evidence: https://example.com/design-doc "System Design"
+/b evidence
+/b evidence move ev_<id> "Agent Design"
+/b evidence rm ev_<id>
+```
+
+Skills may also be addressed by their ids from `/b skills`. Only explicit owner
+commands change levels; adding a source or evidence never increases them.
+Manual evidence is recorded immediately because the command is the owner's
+explicit decision. Only HTTP(S) URLs without credentials/secrets are accepted;
+adding evidence does not fetch that URL. `/b evidence` lists confirmed link ids
+for move/remove. Removing a skill hides it and retains its evidence history.
+Sending the same manual `evidence:` command as a new message restores its removed
+link with the original evidence id and artifact metadata. Replaying the old message
+does not restore it, and automatic proposals remain suppressed after removal.
+If all skills are removed, `/b onboard` can restore the starter skill rows in place;
+the draft shows retained names/levels, and acceptance preserves their evidence
+history, ids and previous customizations.
+
+Invalid skill/evidence commands queue a short, fixed explanation for the owner
+(for example, unknown/ambiguous skill, invalid URL, duplicate name or level outside
+1–5). They leave skills/evidence unchanged and record the message receipt, so
+replays do not create repeated error messages. Errors never echo the supplied
+text or URL. These commands are acknowledged with HTTP 202 by the internal API;
+invalid request envelopes still return 400, and receipt conflicts still return 409.
+
+After distillation, deterministic keyword matching against active skill names and
+descriptions proposes up to three matching skills, without another LLM request.
+A source with no keyword overlap produces no evidence proposals; a single matching
+skill produces one proposal. URL sources
+display their original URL; notes/voice display their actual relative source file
+in the vault. GitHub proposals display only the canonical PR URL and actual skill
+name, never generated text or a PR body. Nothing automatic becomes confirmed
+evidence until `✅ <code>`. Rejection, replay and expiration do not add evidence.
+Nonces contain 128 random bits, use hashed lookup keys, are bound to the owner,
+single-use and valid for seven days. These confirmations use the approved text
+fallback because custom inline callbacks do not reach the Hermes hook. Tap the
+reply-keyboard button or send the full `✅/❌ <code>` line in the owner's private chat. Edited/group/topic or
+other-user messages cannot confirm. Confirmed evidence and pending actions survive
+restart and backup/restore. Expired proposals remain unconfirmed in the history.
+
+Configure both `GROWTH_BRAIN_GITHUB_USER` and `GROWTH_BRAIN_GITHUB_REPOS` (a
+comma-separated explicit list such as `duthaho/lona,duthaho/another-repo`). With
+neither set, polling is disabled; a partial configuration refuses startup. The
+optional `GROWTH_BRAIN_GITHUB_TOKEN` must be a dedicated fine-grained token with
+Metadata and Pull requests read-only access to those repositories. Leave it empty
+for public repos. Brain never falls back to `GITHUB_TOKEN` and cannot inspect a
+token's granted permissions; provision the token with read-only permissions.
+The wrapper issues GET only to GitHub's fixed API host, `/search/issues` and
+`/repos/<listed-repo>/pulls/<number>`, without redirects or environment proxies.
+
+After onboarding, polling runs immediately then every six hours (within AC9's
+24-hour window while the worker and GitHub remain available). Failed requests
+retry after an hour without advancing the durable cursor. Search is paginated,
+overlaps the last successful poll and starts with the previous two days on first
+run. Every candidate is rechecked for merged status, closed state, author and
+base repository. Incomplete or over-1000-result searches fail closed without
+advancing the cursor. PR text is redacted and
+used only as untrusted input to deterministic ranking. Existing proposal identities
+are retained after rejection, removal or moving evidence, preventing re-proposals.
+Unavailable GitHub access does not block capture or manual evidence. None of these
+operations consume LLM budget; distillation itself retains its existing budget gate.
+
+## Ask your brain
+
+Send `ask: <question>` or `/b ask <question>` in your private chat. Unprefixed
+questions continue to Lona. Questions are redacted before queueing and are not
+captured as sources or added to the wiki. Empty questions and questions over
+4,000 UTF-8 bytes are rejected. The existing owner gate and ingress quotas apply.
+
+The worker searches the wiki's FTS index using literal Unicode terms, takes up to
+five matching pages and their sources within an 80 KB context budget, and calls
+the shared, tool-free LLM client. No hits returns “Chưa có trong brain của bạn
+(not in your brain yet).” without calling the LLM. Matching pages with insufficient
+information also return that response when the model emits an empty claims array.
+The model follows the question's language, Vietnamese by default.
+
+The output contract is `{"claims":[{"text":"plain text","source_ids":["src_..."]}]}`,
+with at most five short claims, each citing a retrieved source. Unknown citations,
+uncited claims, HTML, Markdown links, schemes, `www.` and `://` in model prose are rejected.
+Domain-like tokens (including `Node.js` and `v.v.`) are defanged as `Node[.]js`
+and `v[.]v.` so the answer remains readable without creating Telegram links.
+The ASCII marker survives the shared NFKC normalization before delivery.
+Every ASCII period between non-whitespace characters is defanged, including IPv4
+and unusual domain labels. Only whole numeric version tokens with up to three
+parts (such as `3.11` or `1.2.3`) are exempt. Scheme syntax is rejected generically
+with `\b[a-z][a-z0-9+.-]*:(?=\S)`; normal labels such as `Lưu ý: ` remain valid.
+Code appends actual page slugs and only the URLs from cited source metadata.
+Telegram uses plain text and disables web previews. A valid citation establishes
+provenance; automated validation cannot prove that every claim follows from its source.
+
+Ask uses the existing monthly budget ledger (`job_kind=ask`), pauses and resumes
+like distillation, and sends the same once-per-month exhaustion notice. A no-hit
+question can still be answered without a model at an exhausted budget. Exact
+replays reuse the durable job/delivery; an edited payload with the same message id
+returns `receipt_conflict`. Provider/validation failures return a body-free error;
+retry using a new Telegram message. Pending questions survive backup/restore and
+restart. Delivery retains the existing at-most-once policy for uncertain sends.
+
+Migration 003 adds `ask_receipts`; its down migration drops only those receipts
+and is intended for disposable verification. Runtime only migrates up. Disable
+the module to roll back application behavior while retaining all data.
 
 ## Storage, redaction and budget
 
@@ -56,6 +173,10 @@ runs it. Migration 002 adds source `origin='hook'`, receipt fingerprints and dur
 rate counters without editing migration 001. Its down migration removes those
 control fields/counters and is only tested on disposable databases. Roll back
 application code by disabling the module and retaining data.
+Migration 004 adds owner confirmation actions and command replay fingerprints;
+existing skill/evidence tables are preserved. Its down migration
+only drops those new control tables and is verified on disposable databases. Do
+not downgrade a live database: disable the module and retain data for rollback.
 
 Every new source records server-assigned `origin='hook'` in SQLite and Markdown;
 fetch rewrites preserve it. This labels the ingress path, not proof of human
@@ -168,8 +289,8 @@ questions carry over with the same answer code, up to the cap. One reminder is s
 local date are suppressed, preventing a burst after downtime. Commands and answers
 have durable, content-bound receipts; a changed replay returns 409.
 
-Migration `003_up.sql` adds serialized FSRS state and practice receipt/generation/
-delivery metadata without modifying earlier migrations. `003_down.sql` removes
+Migration `005_up.sql` adds serialized FSRS state and practice receipt/generation/
+delivery metadata without modifying earlier migrations. `005_down.sql` removes
 these additions on disposable databases only; it retains the approved review
 tables. Never run down migrations against shared/production data. Snapshots and
 backup/restore include schedules, answer logs and session state. Parallel stage-2
@@ -188,7 +309,7 @@ fixed rubric. No live provider evaluation is part of the default suite.
 ## Internal API
 
 Port 8770 is internal to Compose, with no host publishing. Hermes has no brain
-data mount. Stage 1 exposes no read endpoints or MCP listener.
+data mount. The module exposes no read endpoints or MCP listener yet.
 
 `POST /v1/inbound` requires `X-Brain-Internal-Token` (constant-time comparison),
 JSON at most 150,000 bytes. Example shape (ids are illustrative):
@@ -203,7 +324,8 @@ JSON at most 150,000 bytes. Example shape (ids are illustrative):
 no transcript and queues an owner-facing error. Text is limited to 100,000 bytes;
 message ids are positive decimal Telegram ids. Message-id replay is idempotent;
 duplicate redacted URLs reuse the source. Responses: 202 with
-`{"accepted":true,"source_id":"src_..."}` for capture, or `accepted` alone for
+`{"accepted":true,"source_id":"src_..."}` for capture,
+`{"accepted":true,"job_id":"job_..."}` for `ask:` / `/b ask` text, or `accepted` alone for
 commands/errors; 401 for bad/missing token, 403 for non-owner, 400 for invalid input,
 409 for conflicting receipt content, 429 for rate limiting, 404 for other routes,
 500 for unexpected storage failure. Errors always have

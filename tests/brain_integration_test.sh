@@ -50,9 +50,10 @@ from pathlib import Path
 from datetime import datetime
 from fsrs import Card
 from brain.store import Store
+from brain.skills import Skills
 from brain.wiki import apply
 store = Store(Path('data/brain'))
-source = store.capture('1', 'note', 'fixture fact', None, False)
+source = store.capture('1', 'note', 'fixture fact retrieval RAG security agents', None, False)
 apply({'summary': 'fixture', 'pages': [{'slug': 'fixture', 'title': 'Fixture', 'aliases': [],
        'sources': [source], 'markdown': f'fixture fact [^{source}]', 'contradictions': []}]}, store, source)
 page = store.db.execute('SELECT id FROM wiki_pages').fetchone()[0]
@@ -62,6 +63,17 @@ store.db.execute("""INSERT INTO review_items
     (id,page_id,question,reference_answer,state,due_at,created_at,fsrs_json)
     VALUES ('restore-item',?,'Question?','fixture fact','new',?,?,?)""", (page,due,due,card.to_json()))
 store.db.execute("INSERT INTO practice_sessions VALUES ('2030-01-01',?,'[\"restore-item\"]',NULL)", (due,))
+skills = Skills(store, '1111')
+skills.command('10', '/b onboard')
+import re
+draft = store.db.execute("SELECT text FROM deliveries WHERE id='command:10'").fetchone()[0]
+code = re.search(r'✅ (e[0-9a-f]{32})', draft)[1]
+skills.command('11', '✅ ' + code)
+skills.command('12', 'evidence: https://example.com/fixture Retrieval')
+skills.distilled(source, 'fixture fact retrieval RAG security agents')
+store.db.execute("UPDATE jobs SET status='done'")
+store.db.execute("UPDATE deliveries SET state='sent'")
+store.enqueue_ask('2', 'fixture')
 store.snapshot('2026-12-19')
 store.close()
 PY
@@ -73,12 +85,19 @@ tar xzf "$archive" -C restored
 PYTHONPATH=apps/brain python3 - <<'PY'
 from pathlib import Path
 from fsrs import Card
+from unittest.mock import Mock
+from brain.service import Service
 from brain.store import Store
 store = Store(Path('restored/data/brain'))
 assert len(store.pages()) == 1
 assert 'fixture fact' in store.path('wiki/fixture.md').read_text()
 assert store.db.execute('SELECT count(*) FROM sources').fetchone()[0] == 1
-assert store.db.execute('SELECT count(*) FROM jobs').fetchone()[0] == 1
+assert store.db.execute('SELECT count(*) FROM jobs').fetchone()[0] == 2
+assert store.db.execute("SELECT count(*) FROM skills WHERE status='active'").fetchone()[0] == 8
+assert store.db.execute("SELECT count(*) FROM evidence WHERE status='confirmed'").fetchone()[0] == 1
+assert store.db.execute("SELECT count(*) FROM evidence WHERE status='proposed'").fetchone()[0] == 3
+assert store.db.execute('SELECT count(*) FROM skill_actions').fetchone()[0] == 4
+assert store.path('skills/skill-map.md').is_file()
 assert store.db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 item = store.db.execute("SELECT * FROM review_items WHERE id='restore-item'").fetchone()
 assert item['reference_answer'] == 'fixture fact'
@@ -87,6 +106,15 @@ assert Card.from_json(item['fsrs_json']).due.isoformat() == item['due_at']
 assert store.db.execute('SELECT count(*) FROM practice_sessions').fetchone()[0] == 1
 assert 'distill' in store.git('log', '--format=%s')
 store.rebuild()
+source = store.db.execute('SELECT id FROM sources').fetchone()[0]
+llm = Mock()
+llm.call.return_value = {'claims': [{'text': 'fixture fact', 'source_ids': [source]}]}
+sent = []
+Service(store, llm, '1111', sent.append).tick()
+assert source in sent[0]
+assert 'Trang: fixture' in sent[0]
+assert llm.call.call_args.args[1] == 'ask'
+assert store.db.execute("SELECT status FROM jobs WHERE kind='ask'").fetchone()[0] == 'done'
 store.close()
 PY
 
@@ -114,6 +142,7 @@ assert 'ports' not in services['brain']
 assert services['brain']['profiles'] == ['brain']
 assert services['brain']['environment']['GROWTH_BRAIN_INBOUND_PER_MINUTE'] == '${GROWTH_BRAIN_INBOUND_PER_MINUTE:-20}'
 assert services['brain']['environment']['GROWTH_BRAIN_INBOUND_PER_DAY'] == '${GROWTH_BRAIN_INBOUND_PER_DAY:-300}'
+assert services['brain']['environment']['GROWTH_BRAIN_MODEL_ASK'] == '${GROWTH_BRAIN_MODEL_ASK:-}'
 assert not any('brain' in v for v in services['hermes']['volumes'])
 PY
 echo '   Brain integration and backup/restore ok'
