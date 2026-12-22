@@ -217,6 +217,13 @@ seed_brain() {
   [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ] || return 0
   mkdir -p data/brain data/hermes/plugins/growth-brain
   chmod 700 data/brain
+  [ -f data/brain/secrets/mcp_token.sha256 ] || die "Run ./deploy.sh hermes brain-token before enabling brain; save its one-time output securely."
+  local mcp_bind
+  mcp_bind="$(env_val GROWTH_BRAIN_MCP_BIND)"
+  case "${mcp_bind:-127.0.0.1}" in
+    127.*|::1|'[::1]') ;;
+    *) warn "Brain MCP bind is not loopback: $mcp_bind. Use a trusted TLS proxy/firewall; Bearer auth remains mandatory." ;;
+  esac
   cp apps/brain/__init__.py apps/brain/plugin.yaml data/hermes/plugins/growth-brain/
   cp -R apps/brain/brain data/hermes/plugins/growth-brain/
   [ -f data/brain/redaction.yaml ] || cp config/brain/redaction.yaml data/brain/redaction.yaml
@@ -466,6 +473,11 @@ next_steps() {
 }
 
 case "$ACTION" in
+  brain-token)
+    [ "$PLATFORM" = hermes ] || die "brain-token requires Hermes."
+    command -v python3 >/dev/null 2>&1 || die "brain-token requires Python 3."
+    python3 apps/brain/brain/mcp_token.py data/brain
+    ;;
   up)
     require_docker
     ensure_env

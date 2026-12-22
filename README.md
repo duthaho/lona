@@ -25,6 +25,13 @@ level changes require owner confirmation with `✅/❌ <code>`. Configure
 `GROWTH_BRAIN_WEEKLY_REVIEW_TIME`, `GROWTH_BRAIN_MONTHLY_REVIEW_TIME` and
 `GROWTH_BRAIN_MODEL_REVIEW` in `.env`.
 
+Growth Brain also exposes [four read-only MCP tools](apps/brain/README.md#read-only-mcp-ac16-ac22)
+at `http://127.0.0.1:8771/mcp`. Before enabling the module, run
+`./deploy.sh hermes brain-token` and securely save its one-time output in your
+client. Only the token hash is stored under `data/brain/secrets/`; do not put the
+MCP token in `.env`. `GROWTH_BRAIN_MCP_BIND` and `GROWTH_BRAIN_MCP_PORT` configure
+publishing; the default is loopback only. The internal ingest port stays private.
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ## Features

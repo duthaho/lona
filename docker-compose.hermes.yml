@@ -80,6 +80,8 @@ services:
     restart: unless-stopped
     user: "${HERMES_UID:-1000}:${HERMES_GID:-1000}"
     environment:
+      GROWTH_BRAIN_MCP_BIND: ${GROWTH_BRAIN_MCP_BIND:-127.0.0.1}
+      GROWTH_BRAIN_MCP_PORT: ${GROWTH_BRAIN_MCP_PORT:-8771}
       GROWTH_BRAIN_ENABLED: ${GROWTH_BRAIN_ENABLED:-false}
       GROWTH_BRAIN_OWNER_ID: ${GROWTH_BRAIN_OWNER_ID:-}
       GROWTH_BRAIN_INTERNAL_TOKEN: ${GROWTH_BRAIN_INTERNAL_TOKEN:-}
@@ -105,7 +107,9 @@ services:
     volumes:
       - ./data/brain:/data
       - ./data/hermes/config.yaml:/config/hermes.yaml:ro
-    # Internal ingest only. No host ports or vault mount in the Hermes container.
+    # Ingest 8770 stays internal; only authenticated MCP is published.
+    ports:
+      - "${GROWTH_BRAIN_MCP_BIND:-127.0.0.1}:${GROWTH_BRAIN_MCP_PORT:-8771}:8771"
     read_only: true
     tmpfs:
       - /tmp

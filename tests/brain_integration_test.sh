@@ -27,6 +27,20 @@ cat >> .env <<'EOF'
 GROWTH_BRAIN_ENABLED=true
 GROWTH_BRAIN_OWNER_ID=1111
 EOF
+# Fail closed on opt-in until an explicit one-time token is generated.
+if bash ./deploy.sh hermes up > missing-token.log 2>&1; then
+  fail 'enabled module started without MCP token'
+fi
+bash ./deploy.sh hermes brain-token > mcp-token.private
+python3 - <<'TOKEN'
+import base64, hashlib
+from pathlib import Path
+value = Path('mcp-token.private').read_text().strip()
+assert len(base64.urlsafe_b64decode(value + '=')) == 32
+assert Path('data/brain/secrets/mcp_token.sha256').read_text().strip() == hashlib.sha256(value.encode()).hexdigest()
+assert value not in Path('.env').read_text()
+assert Path('data/brain/secrets/mcp_token.sha256').stat().st_mode & 0o777 == 0o600
+TOKEN
 bash ./deploy.sh hermes up > enabled.log
 token="$(sed -n 's/^GROWTH_BRAIN_INTERNAL_TOKEN=//p' .env)"
 [ "${#token}" -ge 32 ] || fail "missing strong internal token"
@@ -111,6 +125,9 @@ from unittest.mock import Mock
 from brain.service import Service
 from brain.store import Store
 store = Store(Path('restored/data/brain'))
+assert (store.root / 'secrets/mcp_token.sha256').read_text() == Path('data/brain/secrets/mcp_token.sha256').read_text()
+from brain.mcp import Reader
+assert Reader(store.root).call('brain_read_page', {'slug': 'fixture'})['untrusted_content'] is True
 assert len(store.pages()) == 1
 assert 'fixture fact' in store.path('wiki/fixture.md').read_text()
 assert store.db.execute('SELECT count(*) FROM sources').fetchone()[0] == 1
@@ -170,15 +187,19 @@ preupdate="$(find backups -name '*-preupdate.tar.gz' | head -1)"
 tar tzf "$preupdate" > "$SANDBOX/preupdate.list"
 grep -qx 'data/brain/brain.db' "$SANDBOX/preupdate.list" || fail 'pre-update archive omitted brain DB'
 
-# No brain host port; vault only appears in the sidecar service.
+# Only MCP is published, on loopback; vault only appears in the sidecar service.
 python3 - <<'PY'
 import yaml
 services = yaml.safe_load(open('docker-compose.hermes.yml'))['services']
-assert 'ports' not in services['brain']
+assert services['brain']['ports'] == ['${GROWTH_BRAIN_MCP_BIND:-127.0.0.1}:${GROWTH_BRAIN_MCP_PORT:-8771}:8771']
 assert services['brain']['profiles'] == ['brain']
 assert services['brain']['environment']['GROWTH_BRAIN_INBOUND_PER_MINUTE'] == '${GROWTH_BRAIN_INBOUND_PER_MINUTE:-20}'
 assert services['brain']['environment']['GROWTH_BRAIN_INBOUND_PER_DAY'] == '${GROWTH_BRAIN_INBOUND_PER_DAY:-300}'
 assert services['brain']['environment']['GROWTH_BRAIN_MODEL_ASK'] == '${GROWTH_BRAIN_MODEL_ASK:-}'
 assert not any('brain' in v for v in services['hermes']['volumes'])
 PY
+# Explicit external bind emits a warning and keeps auth generation separate.
+printf '\nGROWTH_BRAIN_MCP_BIND=0.0.0.0\n' >> .env
+bash ./deploy.sh hermes up > external-bind.log
+grep -q 'Brain MCP bind is not loopback' external-bind.log || fail 'external bind missing warning'
 echo '   Brain integration and backup/restore ok'

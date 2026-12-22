@@ -16,6 +16,8 @@ import yaml
 from .api import server
 from .github import GitHub, GitHubPoller
 from .llm import LLM
+from .mcp import server as mcp_server
+from .mcp_token import load_digest
 from .practice import Practice
 from .reflect import Reflect
 from .security import BrainError, load_patterns, owner_id, redact
@@ -55,6 +57,8 @@ def main():
         if args.action == "serve" and len(token) < 32:
             raise BrainError("missing_internal_token")
         root = Path(args.data_dir)
+        if args.action == "serve":
+            load_digest(root)
         patterns = (
             load_patterns(root / "redaction.yaml")
             if (root / "redaction.yaml").exists()
@@ -136,7 +140,21 @@ def main():
                     github_token,
                 ),
             )
-        httpd = server(service, token)
+        mcp_httpd = mcp_server(
+            root,
+            host="0.0.0.0",
+            port=8771,
+            public_port=int(os.environ.get("GROWTH_BRAIN_MCP_PORT", "8771")),
+            public_host=os.environ.get("GROWTH_BRAIN_MCP_BIND", "127.0.0.1"),
+            cleaner=partial(redact, patterns=patterns),
+        )
+        try:
+            httpd = server(service, token)
+        except BaseException:
+            mcp_httpd.server_close()
+            raise
+        mcp_thread = threading.Thread(target=mcp_httpd.serve_forever, name="brain-mcp")
+        mcp_thread.start()
         stopped = threading.Event()
 
         def worker():
@@ -161,6 +179,9 @@ def main():
             httpd.serve_forever(poll_interval=0.2)
         finally:
             stopped.set()
+            mcp_httpd.shutdown()
+            mcp_thread.join()
+            mcp_httpd.server_close()
             thread.join()
             httpd.server_close()
     except BrainError as exc:
