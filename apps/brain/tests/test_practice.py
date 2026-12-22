@@ -659,7 +659,7 @@ class PracticeTests(unittest.TestCase):
         db.execute("PRAGMA foreign_keys=ON")
         migration(db, target=4)
         db.execute("INSERT INTO settings VALUES ('practice_paused','true')")
-        migration(db)
+        migration(db, target=5)
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
         migration(db, "down", target=4)
         self.assertEqual(db.execute("SELECT value FROM settings").fetchone()[0], "true")

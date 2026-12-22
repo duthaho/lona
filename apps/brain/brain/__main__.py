@@ -17,6 +17,7 @@ from .api import server
 from .github import GitHub, GitHubPoller
 from .llm import LLM
 from .practice import Practice
+from .reflect import Reflect
 from .security import BrainError, load_patterns, owner_id, redact
 from .service import Service, Telegram
 from .store import Store
@@ -81,7 +82,10 @@ def main():
             budget=os.environ.get("GROWTH_BRAIN_MONTHLY_BUDGET_USD", "10"),
             tz=os.environ.get("GROWTH_BRAIN_TZ", "Asia/Ho_Chi_Minh"),
             prices=prices,
-            models_by_kind={"ask": models_for(config, os.environ, "ask")},
+            models_by_kind={
+                "ask": models_for(config, os.environ, "ask"),
+                "review": models_for(config, os.environ, "review"),
+            },
         )
         practice_llm = LLM(
             store,
@@ -107,6 +111,14 @@ def main():
             practice=practice,
             per_minute=int(os.environ.get("GROWTH_BRAIN_INBOUND_PER_MINUTE", "20")),
             per_day=int(os.environ.get("GROWTH_BRAIN_INBOUND_PER_DAY", "300")),
+        )
+        service.reflect = Reflect(
+            store,
+            llm,
+            service.skills,
+            tz=os.environ.get("GROWTH_BRAIN_TZ", "Asia/Ho_Chi_Minh"),
+            weekly_time=os.environ.get("GROWTH_BRAIN_WEEKLY_REVIEW_TIME", "19:00"),
+            monthly_time=os.environ.get("GROWTH_BRAIN_MONTHLY_REVIEW_TIME", "19:00"),
         )
         github_user = os.environ.get("GROWTH_BRAIN_GITHUB_USER", "")
         github_repos = os.environ.get("GROWTH_BRAIN_GITHUB_REPOS", "")

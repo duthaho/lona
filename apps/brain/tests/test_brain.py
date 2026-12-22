@@ -739,11 +739,13 @@ class Case(unittest.TestCase):
                     patch("sys.argv", ["brain", "serve", "--data-dir", str(self.root)]),
                     patch("brain.__main__.Store") as open_store,
                     patch("brain.__main__.server") as listener,
+                    patch("brain.__main__.Reflect") as reflection,
                     patch("brain.__main__.threading.Thread") as worker,
                 ):
                     main()
                     open_store.assert_not_called()
                     listener.assert_not_called()
+                    reflection.assert_not_called()
                     worker.assert_not_called()
                 after = {
                     str(path.relative_to(self.root)): path.read_bytes()
@@ -1213,7 +1215,7 @@ class FetchAndMigrationTests(unittest.TestCase):
         db = sqlite3.connect(":memory:", isolation_level=None)
         db.execute("PRAGMA foreign_keys=ON")
         migration(db)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
         migration(db, "down")
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
         self.assertFalse(

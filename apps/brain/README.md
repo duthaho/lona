@@ -122,6 +122,59 @@ are retained after rejection, removal or moving evidence, preventing re-proposal
 Unavailable GitHub access does not block capture or manual evidence. None of these
 operations consume LLM budget; distillation itself retains its existing budget gate.
 
+## Weekly and monthly reflection
+
+Reviews use `GROWTH_BRAIN_TZ` (default `Asia/Ho_Chi_Minh`). On Sunday,
+`GROWTH_BRAIN_WEEKLY_REVIEW_TIME` defaults to `19:00`; on the first day of each
+month, `GROWTH_BRAIN_MONTHLY_REVIEW_TIME` also defaults to `19:00`.
+`GROWTH_BRAIN_MODEL_REVIEW` selects the review model with the existing fallback
+chain. These jobs use the same tool-free LLM client and monthly budget ledger.
+Exhaustion pauses the job without sending a review or changing a level; raising
+the budget or rolling into a new month resumes it, with one budget notice/month.
+
+Weekly statistics cover the seven local calendar days ending at Sunday's
+configured review time; the start is inclusive and the end exclusive. Monthly
+statistics cover the previous calendar month, midnight to midnight in the configured
+zone. A unique persisted job per period prevents duplicate scheduling across
+restarts. A delayed tick on the scheduled day catches up; days missed entirely while
+the service is offline are not backfilled. Pending jobs keep their original period
+and snapshot when resumed later.
+
+Counts are computed in SQL, not by the model: sources by capture time, unique
+practised items and answered attempts by graded answer time, recall rate as
+`(good + easy) / all graded answers`, or `n/a` when no answers exist. Evidence is
+counted when confirmed in the period, excluding proposed/rejected/removed links.
+Inactive skills have no confirmed evidence activity or graded practice for at
+least 21 days at the period end (creation time is the baseline for new skills).
+The model supplies 1–3 concrete focus exercises tied to active skills and the
+Staff/Principal + AI Agents target; without a Skill Map it suggests onboarding.
+
+Monthly level suggestions must cite confirmed evidence from that period for the
+same skill. All ids, levels (1–5), focus and evidence are validated before any
+proposal is saved. No proposal changes a level automatically. Confirmation shows
+the stored skill name, previous/proposed level and actual evidence URLs, with
+`✅/❌ l<code>` text buttons. Codes are random, stored as hashes, bound to the owner,
+single use and expire after seven days. Markup characters in stored evidence URLs
+are percent-encoded in reports, preserving their destination without raw HTML/images. The owner must confirm in private chat;
+changed levels, removed skills and removed/moved evidence invalidate acceptance.
+Generated justification remains proposal data; confirmation text is deterministic.
+
+Reports are saved and versioned under `data/brain/vault/reviews/weekly-YYYY-MM-DD.md`
+and `monthly-YYYY-MM.md` and sent in bounded plain-text messages to the configured
+owner only, with web previews disabled. Reports record proposals as issued;
+`level_changes` records their later decisions. SQLite snapshots and normal backup
+include reports, frozen statistics, pending jobs and confirmation state. Telegram
+has no idempotency key: uncertain sends are not replayed automatically, matching
+existing delivery behavior. Failed review jobs retry the same frozen period up to
+three total attempts, with 60-second then 120-second backoff persisted in `run_after`.
+Retries also run outside the scheduled review day and survive restarts. A saved
+report/proposal is reused without another model call or duplicate nonce. Only when
+the third attempt fails does the owner receive one error notice; exhausted jobs
+remain failed with a sanitized `last_error` for diagnosis. Budget-paused jobs retain
+the existing budget resume flow and do not trigger an error notice.
+Migration 006 adds reflection run/action tables only; its down script drops those
+operational records on an isolated test database, preserving existing level history.
+
 ## Ask your brain
 
 Send `ask: <question>` or `/b ask <question>` in your private chat. Unprefixed

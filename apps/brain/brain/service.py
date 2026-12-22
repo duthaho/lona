@@ -37,7 +37,7 @@ class Telegram:
             "text": text,
             "disable_web_page_preview": True,
         }
-        code = re.search(r"^✅ (e[0-9a-f]{32})$", text, re.MULTILINE)
+        code = re.search(r"^✅ ([el][0-9a-f]{32})$", text, re.MULTILINE)
         if code:
             payload["reply_markup"] = {
                 "keyboard": [[{"text": "✅ " + code[1]}, {"text": "❌ " + code[1]}]],
@@ -73,11 +73,13 @@ class Service:
         clock=time.time,
         practice=None,
         github=None,
+        reflect=None,
     ):
         if any(type(value) is not int or value < 1 for value in (per_minute, per_day)):
             raise BrainError("invalid_inbound_rate_limit")
         self.store, self.llm, self.owner = store, llm, owner
         self.practice = practice
+        self.reflect = reflect
         self.sender, self.fetcher = sender, fetcher
         self.per_minute, self.per_day, self.clock = per_minute, per_day, clock
         self.skills = Skills(store, owner, clock)
@@ -146,6 +148,8 @@ class Service:
                     f"redacted:{message_id}",
                     "Đã loại secret khỏi tin nhắn Brain. Hãy rotate credential vừa gửi.",
                 )
+        if self.reflect and self.reflect.command(message_id, cleaned):
+            return {"accepted": True}
         if self.skills.command(message_id, cleaned):
             return {"accepted": True}
         if cleaned.startswith("/b"):
@@ -203,9 +207,17 @@ class Service:
             self.llm.resume()
             if self.practice:
                 self.practice.tick()
+            if self.reflect:
+                self.reflect.tick()
             job = self.store.db.execute(
                 "SELECT * FROM jobs WHERE status='queued' AND run_after<=? ORDER BY created_at,rowid LIMIT 1",
-                (self.practice.stamp() if self.practice else now(),),
+                (
+                    self.reflect.stamp()
+                    if self.reflect
+                    else self.practice.stamp()
+                    if self.practice
+                    else now(),
+                ),
             ).fetchone()
             if job:
                 self.store.db.execute(
@@ -220,6 +232,10 @@ class Service:
             try:
                 if job["kind"] == "ask":
                     ask.process(self.store, self.llm, job)
+                elif (
+                    job["kind"] in {"review_weekly", "review_monthly"} and self.reflect
+                ):
+                    self.reflect.process(job)
                 elif job["kind"] in {"gen_items", "grade"} and self.practice:
                     self.practice.process(job)
                 else:
@@ -268,8 +284,14 @@ class Service:
                             f"result:{source_id}",
                             f"Đã lưu source {source_id}, chưa xử lý được ({code}). Không tạo nội dung wiki giả.",
                         )
-                if source_id is None and job["kind"] != "ask" and self.practice:
+                if (
+                    source_id is None
+                    and job["kind"] in {"grade", "gen_items"}
+                    and self.practice
+                ):
                     self.practice.failed(job)
+                if self.reflect and job["kind"] in {"review_weekly", "review_monthly"}:
+                    self.reflect.failed(job)
             except Exception:  # noqa: BLE001 -- privacy boundary: contain SDK/body-bearing failures
                 with self.store.transaction() as db:
                     db.execute(
@@ -290,8 +312,14 @@ class Service:
                             f"result:{source_id}",
                             "Đã lưu capture; xử lý thất bại. Gửi /b status để kiểm tra.",
                         )
-                if source_id is None and job["kind"] != "ask" and self.practice:
+                if (
+                    source_id is None
+                    and job["kind"] in {"grade", "gen_items"}
+                    and self.practice
+                ):
                     self.practice.failed(job)
+                if self.reflect and job["kind"] in {"review_weekly", "review_monthly"}:
+                    self.reflect.failed(job)
         self.flush()
         return job is not None
 
