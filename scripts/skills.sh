@@ -73,7 +73,7 @@ f        = os.environ["BUNDLE_FILE"]
 platform = os.environ["PLATFORM"]
 soul_f   = os.environ["SOUL_FILE"]
 b        = yaml.safe_load(open(f)) or {}
-dc_base  = ["docker", "compose", "--profile", platform]
+dc_base  = ["docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.hermes.yml", "--profile", platform]
 
 def say(msg):  print(f"\033[1;36m==>\033[0m {msg}")
 def warn(msg): print(f"\033[1;33m!!\033[0m {msg}", file=sys.stderr)

@@ -87,26 +87,26 @@ extract_chain_openclaw() {
 }
 
 extract_chain_hermes() {
-  local f stripped
+  local f
   f="$(config_file)"
-  stripped="$(sed 's|^[[:space:]]*#.*||' "$f")"
-  # model: / fallback_model: blocks -> "<provider> <model>" pairs, then
-  # auxiliary.openrouter_model. A block ends at the next top-level key.
-  printf '%s\n' "$stripped" | awk '
-    /^[a-z_]+:/ { block = $1; sub(":", "", block); provider = "" }
-    block == "model" && $1 == "provider:" { provider = $2 }
-    block == "model" && $1 == "default:" { print provider, $2 }
-    block == "fallback_model" && $1 == "provider:" { provider = $2 }
-    block == "fallback_model" && $1 == "model:" { print provider, $2 }
-    block == "auxiliary" && $1 == "openrouter_model:" { print "openrouter", $2 }
-  ' | while read -r provider model; do
-    [ -n "$model" ] || continue
-    case "$provider" in
-      openrouter|"") echo "openrouter:$model" ;;
-      gemini) echo "gemini:$model" ;;
-      *) : ;; # subscription provider — skipped
-    esac
-  done
+  # Read actual YAML: fallback entries may put model before provider, and
+  # operator configs may use quoted scalars or inline mappings.
+  python3 - "$f" <<'PY'
+import sys
+import yaml
+
+config = yaml.safe_load(open(sys.argv[1])) or {}
+primary = config.get("model") or {}
+fallbacks = config.get("fallback_providers", config.get("fallback_model", [])) or []
+if isinstance(fallbacks, dict):
+    fallbacks = [fallbacks]
+entries = [{"provider": primary.get("provider", "openrouter"), "model": primary.get("default")},
+           *fallbacks, {"provider": "openrouter", "model": (config.get("auxiliary") or {}).get("openrouter_model")}]
+for entry in entries:
+    provider, model = entry.get("provider", "openrouter"), entry.get("model")
+    if model and provider in {"openrouter", "gemini"}:
+        print(f"{provider}:{model}")
+PY
 }
 
 extract_chain() {

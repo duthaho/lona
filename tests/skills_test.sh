@@ -40,3 +40,27 @@ rc=0; ./deploy.sh openclaw skills list 2>&1 || rc=$?
 [ "$rc" -ne 0 ] || fail "(openclaw skills should exit non-zero)"
 
 echo "   skills ok"
+
+# Bundle plugin installs use the Hermes overlay, as restart already does.
+mkdir -p "$(dirname "$SANDBOX")/bin" data/hermes
+export SKILLS_DOCKER_LOG="$(dirname "$SANDBOX")/skills-docker.log"
+cat > "$(dirname "$SANDBOX")/bin/docker" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = inspect ]; then echo true; exit 0; fi
+printf '%s\n' "$*" >> "$SKILLS_DOCKER_LOG"
+SH
+chmod +x "$(dirname "$SANDBOX")/bin/docker"
+export PATH="$(dirname "$SANDBOX")/bin:$PATH"
+for bundle in coding homelab personal-secretary; do
+  ./deploy.sh hermes skills install "$bundle" >/dev/null
+done
+python3 - <<'PY'
+import os
+from pathlib import Path
+lines = Path(os.environ['SKILLS_DOCKER_LOG']).read_text().splitlines()
+installs = [line for line in lines if 'plugins install' in line]
+assert installs
+assert all('-f docker-compose.yml -f docker-compose.hermes.yml --profile hermes exec -T hermes hermes plugins install' in line for line in installs)
+assert not any('skills-sh/' in line or 'clawhub/' in line for line in lines)
+PY
+echo '   all bundles use Hermes overlay and supported plugin installs'
