@@ -30,11 +30,18 @@ def models_for(config, env, kind):
         env.get(f"GROWTH_BRAIN_MODEL_{kind.upper()}") or config["model"]["default"]
     )
     models = [primary]
-    fallback = config.get("fallback_model", {})
-    if fallback.get("provider", "openrouter") == "openrouter" and fallback.get(
-        "model"
-    ) not in {None, primary}:
-        models.append(fallback["model"])
+    # Hermes v1.1 uses a provider chain; retain compatibility with old homes.
+    fallbacks = config.get("fallback_providers", config.get("fallback_model", [])) or []
+    if isinstance(fallbacks, dict):
+        fallbacks = [fallbacks]
+    for fallback in fallbacks:
+        model = fallback.get("model")
+        if (
+            fallback.get("provider", "openrouter") == "openrouter"
+            and model
+            and model not in models
+        ):
+            models.append(model)
     return models
 
 

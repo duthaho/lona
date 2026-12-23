@@ -2,9 +2,9 @@
 model:
   provider: openrouter
   default: nvidia/nemotron-3-ultra-550b-a55b:free
-fallback_model:
-  provider: openrouter
-  model: nvidia/nemotron-3.5-super-vl:free
+fallback_providers:
+  - provider: openrouter
+    model: nvidia/nemotron-3.5-super-vl:free
 agent:
   max_turns: 100
   api_max_retries: 1
@@ -32,8 +32,6 @@ memory:
   write_approval: false
 provider_routing:
   sort: throughput
-approvals:
-  mode: smart
 security:
   redact_secrets: true
 skills:
@@ -59,3 +57,32 @@ platform_toolsets:
   - skills
   - memory
   - clarify
+
+command_allowlist: []
+approvals:
+  mode: smart
+  cron_mode: deny
+  single_query_mode: deny
+  unattended_mode: deny
+  deny:
+    - 'rm *'
+    - 'rmdir *'
+    - 'shred *'
+    - 'mkfs*'
+    - 'dd *'
+    - 'git reset --hard*'
+    - 'git clean *'
+    - 'git push *--force*'
+  tools:
+    '*send*': ask
+    '*post*': ask
+    '*push*': ask
+    '*email*': ask
+tools:
+  tool_search: auto
+display:
+  prompt_suggestions: false
+cron:
+  proactive: false
+lsp:
+  enabled: false

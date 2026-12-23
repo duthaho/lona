@@ -466,6 +466,18 @@ class AskTests(unittest.TestCase):
         config["fallback_model"]["provider"] = "unsupported"
         self.assertEqual(models_for(config, env, "ask"), ["ask:free"])
 
+        config["fallback_providers"] = [
+            {"provider": "openrouter", "model": "fallback:free"},
+            {"provider": "openai-codex", "model": "subscription"},
+            {"provider": "openrouter", "model": "fallback:free"},
+            {"provider": "openrouter", "model": "last:free"},
+        ]
+        self.assertEqual(
+            models_for(config, env, "ask"), ["ask:free", "fallback:free", "last:free"]
+        )
+        config["fallback_providers"] = []
+        self.assertEqual(models_for(config, env, "ask"), ["ask:free"])
+
     def test_restore_pending_ask_and_wiki_rebuild_on_new_root(self):
         source_id = self.seed("https://example.org/retrieval")
         self.output = self.answer(source_id)

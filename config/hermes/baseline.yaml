@@ -1,0 +1,28 @@
+# Shared v1.1.0 safety baseline, copied into default and specialist configs.
+approvals:
+  mode: smart
+  cron_mode: deny
+  single_query_mode: deny
+  unattended_mode: deny
+  deny:
+    - 'rm *'
+    - 'rmdir *'
+    - 'shred *'
+    - 'mkfs*'
+    - 'dd *'
+    - 'git reset --hard*'
+    - 'git clean *'
+    - 'git push *--force*'
+  tools:
+    '*send*': ask
+    '*post*': ask
+    '*push*': ask
+    '*email*': ask
+tools:
+  tool_search: auto
+display:
+  prompt_suggestions: false
+cron:
+  proactive: false
+lsp:
+  enabled: false

@@ -131,3 +131,65 @@ assert_eq 0 "$(logged 'compose up')" "(aborted before recreate — container unt
 rm -f backups
 
 echo "   transactional update state machine ok"
+
+# (12) v1.1 migration is inside the transaction; failed canary restores YAML.
+reset
+put container_image sha256:OLD; put pull_id sha256:NEW; put status restarting
+mkdir -p data/hermes
+printf 'fallback_model: {provider: openrouter, model: old}\ncommand_allowlist: [delete in root path]\n' > data/hermes/config.yaml
+cp data/hermes/config.yaml before.yaml
+rc=0; ./deploy.sh hermes update >/dev/null 2>&1 || rc=$?
+assert_eq 4 "$rc" '(config migration rollback exit)'
+cmp before.yaml data/hermes/config.yaml || fail 'rollback did not restore original YAML'
+
+# (13) migration failure aborts before recreate, with old config intact.
+reset
+put container_image sha256:OLD; put pull_id sha256:NEW; put status running
+printf 'approvals: [invalid\n' > data/hermes/config.yaml
+cp data/hermes/config.yaml before.yaml
+rc=0; ./deploy.sh hermes update >/dev/null 2>&1 || rc=$?
+assert_eq 1 "$rc" '(invalid config migration exit)'
+assert_eq 0 "$(logged 'compose up')" '(migration failure never recreates)'
+cmp before.yaml data/hermes/config.yaml || fail 'invalid config changed'
+
+# (14) successful update migrates the legacy fallback and approval baseline.
+reset
+put container_image sha256:OLD; put pull_id sha256:NEW; put status running
+printf 'fallback_model: {provider: openrouter, model: old}\ncommand_allowlist: [delete in root path]\n' > data/hermes/config.yaml
+./deploy.sh hermes update >/dev/null 2>&1
+python3 - <<'PY'
+import yaml
+config = yaml.safe_load(open('data/hermes/config.yaml'))
+assert 'fallback_model' not in config
+assert config['fallback_providers'] == [{'provider': 'openrouter', 'model': 'old'}]
+assert config['command_allowlist'] == []
+assert config['approvals']['mode'] == 'smart'
+PY
+echo '   v1.1 config transaction ok'
+
+# (15) a write failure after validation must stop before restoring state and
+# restart the OLD image, rather than swap a running container's bind mount.
+reset
+put container_image sha256:OLD; put pull_id sha256:NEW; put status running
+printf 'fallback_model: {provider: openrouter, model: old}\n' > data/hermes/config.yaml
+cp data/hermes/config.yaml before.yaml
+export BASELINE_REAL_PYTHON
+BASELINE_REAL_PYTHON="$(command -v python3)"
+failure_bin="$(dirname "$SANDBOX")/migration-fail-bin"
+mkdir -p "$failure_bin"
+cat > "$failure_bin/python3" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = scripts/hermes_baseline.py ] && [ "${2:-}" != --check ]; then
+  echo partial-write > data/hermes/config.yaml
+  exit 1
+fi
+exec "$BASELINE_REAL_PYTHON" "$@"
+SH
+chmod +x "$failure_bin/python3"
+export PATH="$failure_bin:$PATH"
+rc=0; ./deploy.sh hermes update >/dev/null 2>&1 || rc=$?
+assert_eq 4 "$rc" '(migration write failure rolled back)'
+assert_eq sha256:OLD "$(img)" '(old image restored after migration failure)'
+assert_eq 1 "$(logged 'compose stop')" '(stop before restoring bind-mounted state)'
+cmp before.yaml data/hermes/config.yaml || fail 'partial migration not restored'
+echo '   migration write failure restores safely'

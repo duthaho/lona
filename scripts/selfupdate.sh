@@ -60,7 +60,7 @@ image_ref() {
   local v key def
   case "$PLATFORM" in
     openclaw) key=OPENCLAW_IMAGE def="ghcr.io/openclaw/openclaw:latest" ;;
-    hermes)   key=HERMES_IMAGE   def="nousresearch/hermes-agent:latest" ;;
+    hermes)   key=HERMES_IMAGE   def="nousresearch/hermes-agent:v1.1.0" ;;
   esac
   v="$(printf '%s' "${!key:-}")"
   [ -n "$v" ] || v="$(env_val "$key")"
@@ -214,7 +214,7 @@ run_update() {
   cname="lona-$PLATFORM"
   old_id="$(container_image_id "$cname")"   # empty on a first-ever deploy
 
-  say "Pulling latest image for $PLATFORM"
+  say "Pulling configured image for $PLATFORM"
   dc pull >/dev/null || die "Image pull failed for $PLATFORM — nothing changed."
   new_id="$(image_tag_id "$ref")"
 
@@ -238,10 +238,15 @@ run_update() {
   if ! backup="$(make_backup)"; then
     die "Pre-update backup failed — aborting before recreate (rollback not guaranteed)."
   fi
+  if [ "$PLATFORM" = hermes ] && [ -f data/hermes/config.yaml ]; then
+    python3 scripts/hermes_baseline.py --check >/dev/null \
+      || die "Hermes config validation failed — nothing changed. Requires valid YAML, Python 3 + PyYAML."
+  fi
   say "Recreating $PLATFORM"
   # A failed recreate must not fall through to the canary (the old container
   # could still be up and pass it) — treat it like a failed canary.
-  if dc up -d && canary_ok "$cname"; then
+  if { [ "$PLATFORM" != hermes ] || [ ! -f data/hermes/config.yaml ] || python3 scripts/hermes_baseline.py; } \
+      && dc up -d && canary_ok "$cname"; then
     say "$PLATFORM updated: $(short "$old_id") → $(short "$new_id") (canary passed)."
     post_update_hooks
     [ "$NOTIFY" = 1 ] && notify updated "$old_id" "$new_id"

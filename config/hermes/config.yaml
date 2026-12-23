@@ -8,9 +8,9 @@ model:
 # Failover on 429 / overload. Free by default ($0). If you have OpenRouter
 # credit, a cheap paid model here keeps the bot alive when the free daily cap
 # (50/day, 1,000 after a $10 top-up) is hit — e.g. model: openai/gpt-oss-120b
-fallback_model:
-  provider: openrouter
-  model: nvidia/nemotron-3.5-super-vl:free
+fallback_providers:
+  - provider: openrouter
+    model: nvidia/nemotron-3.5-super-vl:free
 
 terminal:
   backend: local
@@ -46,7 +46,7 @@ auxiliary:
 # Tool groups the model may call (`hermes tools list`). Balanced set: keep
 # terminal (most skills need it), drop browser/desktop/image-video. Applies on /reset.
 platform_toolsets:
-  telegram: [web, vision, file, terminal, skills, memory, session_search, todo, cronjob, clarify, connections, kanban]
+  telegram: [web, vision, file, terminal, skills, memory, session_search, cronjob, clarify, kanban]
   # Stricter, no-shell (breaks terminal-backed skills): [web, vision, file, skills, memory, session_search, todo, clarify, messaging]
 
 # Remember prefs/projects across chats; auto-save (single-owner bot).
@@ -79,11 +79,8 @@ platforms:
     extra:
       require_mention: true   # groups: reply only to @mentions/replies/commands (DMs always answered)
 
-# Allowed shell patterns for the agent's command sandbox.
-# These two cover the most common agent operations without opening arbitrary shell.
-command_allowlist:
-  - delete in root path
-  - script execution via heredoc
+# No pre-approved dangerous command classes. Explicit deny rules survive yolo.
+command_allowlist: []
 
 streaming:
   enabled: false          # streaming edits increase Telegram API calls; off is more stable
@@ -108,3 +105,31 @@ streaming:
 # Then send /new in each topic to initialize the specialist identity.
 multiplex_profiles: true
 profile_routes: []
+
+approvals:
+  mode: smart
+  cron_mode: deny
+  single_query_mode: deny
+  unattended_mode: deny
+  deny:
+    - 'rm *'
+    - 'rmdir *'
+    - 'shred *'
+    - 'mkfs*'
+    - 'dd *'
+    - 'git reset --hard*'
+    - 'git clean *'
+    - 'git push *--force*'
+  tools:
+    '*send*': ask
+    '*post*': ask
+    '*push*': ask
+    '*email*': ask
+tools:
+  tool_search: auto
+display:
+  prompt_suggestions: false
+cron:
+  proactive: false
+lsp:
+  enabled: false
