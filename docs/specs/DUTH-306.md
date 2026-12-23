@@ -102,4 +102,51 @@ None block the scope. These decisions are defaulted and listed for the owner to 
 
 ## Plan
 
-(added at the `plan` step: design summary or link, test plan, threat model, sub-issues by stage)
+### Design
+
+Full design and ADR: `docs/design/DUTH-306-model-routing.md` (Đông-SA, D1–D9). Summary, with the points where Hoàng-Security's threat model overrides the design:
+
+- **Routing (D1):** `model.provider: openai-codex`; `fallback_providers` = two OpenRouter `:free` models; the 10 team profiles keep the free chain.
+- **Background tasks (D3):** `auxiliary.free_only` alone does not keep aux off the primary (every task defaults to `provider: auto`). The template pins `provider: openrouter` + a `:free` model on every `auxiliary.*` task, and doctor flags any unpinned task (`AUXLEAK`).
+- **Growth Brain (D7):** the brain refuses to start when `model.provider` is not `openrouter` and reads `fallback_model`. It must read the OpenRouter entries of `fallback_providers`, in the same PR as the template change.
+- **Quota and auth failure (D5):** mostly native Hermes (quota vs auth distinction, one notice per switch, hold until Codex `resets_at`, auto-restore). If spike S2 shows Codex sends no `resets_at`, lona adds notice dedupe (state file, like `doctor.sh --notify`) so AC6 still holds.
+- **Doctor (D6):** parses `fallback_providers`; an `oauth:` tier uses `hermes auth status openai-codex` (offline) and reports `NOLOGIN` with the login command; `AUXLEAK`; credential mode/owner check (M9). DUTH-305 owns the parser change and retired-key removal on `sync` (D8); this issue owns the rest.
+- **Credentials (D4 + M7):** Codex tokens in `data/hermes/auth.json`, `0600`, Hermes UID. **Override:** `selfupdate.sh` rollback must keep the live credential files instead of restoring them from the snapshot (M7), so a refresh-token rotation during canary does not force a re-login.
+- **Delegation boundary (D9 + M1):** Hoàng-Security rejects any option where the CLI runs under the same UID as the gateway, which rules out D9's B3 as the only boundary. **Chosen:** B4, a `coder` sidecar container with its own UID, only `data/coder/{workspace,claude}` mounted, no `/opt/data`, no root `.env`, no Docker socket, reached from one owner-only Hermes profile over the `ssh` terminal backend. B3 (Claude Code `permissions.deny`, sandboxed Bash, no `--dangerously-skip-permissions` outside the sidecar) stays as the second layer (M6). If B4 cannot be built, delegation stays off and AC10 records the blocker.
+- **Owner gating (D9 + M2/M3):** default G-b, fail closed: delegation can be enabled only when `TELEGRAM_ALLOWED_USERS` holds just `HERMES_OWNER_ID` (new, numeric, not shared with `GROWTH_BRAIN_OWNER_ID`) and both `TELEGRAM_GROUP_ALLOWED_*` are empty; deploy/doctor refuse and report `delegation: disabled (<reason>)` otherwise. G-a (Hermes per-recipient tool rules) replaces G-b only if spike S1 proves it with an AC16 test. Delegation exists in exactly one profile; specialist/kanban profiles, cron and API-server runs cannot start the CLI (M3).
+- **Amendment to Constraints/AC14:** Claude Code credentials live in `data/coder/claude/` (dir `0700`, file `0600`, owner the `coder` UID), not under `data/hermes`. `data/coder` is added to both `./deploy.sh hermes backup` and the `selfupdate.sh` snapshot (M8), so AC12/AC13 are unchanged in intent.
+
+### Threat model
+
+Hoàng-Security's threat model is on the issue (comment "Threat model DUTH-306"). Mandatory mitigations, each traced into a sub-issue below: M1 UID separation, M2 single-owner gate, M3 one delegation entry point, M4 Claude credential storage, M5 wrapper with clean env and fixed cwd, M6 Claude Code permission policy, M7 rollback keeps live credentials, M8 backup/snapshot coverage and `backups/` `0700`, M9 doctor permission check without printing identities, M10 secret scan on repo and container logs, M11 Codex CLI off by default.
+
+Residual risks the owner accepts at plan approval:
+- **R1:** the gateway must read `auth.json`, so prompt injection inside the owner's own chat can still make the Hermes terminal read it. Partly mitigated by DUTH-305 approvals (`ask` for outbound). Follow-up issue proposed: no `terminal`/`file` in contexts non-owners reach, or an isolated terminal backend.
+- **R2:** on fallback, chat content goes to OpenRouter `:free` providers, which may log or train on it (already true today; documented in `docs/subscriptions.md`).
+
+### Test plan
+
+Diễm-QA's per-AC test plan is on the issue (comment "Test plan AC2–AC16"). Key points:
+- Shell sandbox tests (`tests/helpers.sh`) with provider/CLI/Telegram stubs and a controllable clock for AC3, AC6–AC8, AC11, AC14, AC16; then an isolated Hermes v1.1.0 container with fake credentials. No breaking of real tokens or quota on the live deployment.
+- Steps only duthaho can do on a host with real logins: AC4 (OAuth, revoke), AC5, AC10, the real-login checks of AC12–AC13, the 24-hour soak of AC9, and the real owner/non-owner Telegram run of AC16.
+- AC11 runs under the production UID/mount layout with fake marker files at `/opt/data/auth.json`, `/opt/data/.env`, the gateway's `/proc/1/environ` and the Claude credential path, including `../` and symlink variants.
+- Existing checks on every build PR: `bash tests/run.sh`, `bash -n deploy.sh scripts/*.sh tests/*.sh`, `bash tests/compose_models_test.sh`, plus the Hermes config validator DUTH-305 adopts. Each AC reported PASS/FAIL/BLOCKED/NOT RUN; a stub pass never counts as a subscription pass.
+
+### Sub-issues
+
+Both build sub-issues depend on DUTH-305 (pin v1.1.0, `fallback_providers` parser, approvals) and rebase on it. Each starts with the design note's spikes and puts the results in its PR.
+
+**Stage 1: Hermes answers on the Codex subscription with a free fallback**
+- Handler: Quốc-BE. Status at creation: `todo`. Reviews: Trung-PM, Hoàng-Security (`config/**`), Diễm-QA.
+- Goal: Hermes answers Telegram on `openai-codex`, background tasks stay free, failures fall back, and the Codex login survives update, rollback and backup. Delegation stays off.
+- Scope: template (D1, D3), brain decoupling (D7), doctor `oauth:` tier, `AUXLEAK`, permission check (D6, M9), rollback keeps live credentials (M7), `backups/` `0700` (M8), notice dedupe if S2 shows no `resets_at` (D5), `docs/subscriptions.md` Hermes section incl. R2 and the "stop the old host before restore" rule, secret scan (M10). Spikes S2, S4.
+- Acceptance criteria: AC2–AC9, AC12–AC14 for the Codex login; AC4 for the Codex part; Growth Brain still starts and distills on the new template; doctor reports `AUXLEAK` when an aux task is unpinned; canary fail → rollback → Codex still logged in.
+
+**Stage 2: The owner delegates a coding task to Claude Code from Telegram**
+- Handler: Đà-DevOps (sidecar, compose, SSH backend). Status at creation: `backlog`. Reviews: Trung-PM, Hoàng-Security (mandatory), Diễm-QA.
+- Depends on: stage 1 merged (doctor, backup and rollback structure) and DUTH-305 (approvals).
+- Goal: from the owner's private chat, Hermes runs a coding task in an isolated `coder` sidecar through Claude Code CLI; nobody else can trigger it, and the CLI cannot reach Hermes secrets.
+- Scope: `coder` sidecar with its own UID and mounts (M1), one owner-only profile on the `ssh` backend (M3), `install-claude` with a pinned CLI version and a root-owned wrapper with clean env (M5), Claude credentials in `data/coder/claude` (M4), Claude Code permission policy (M6), `HERMES_OWNER_ID` gate failing closed (M2), `data/coder` in backup and snapshot (M8), doctor `delegation:` status, Codex CLI off by default (M11), docs for login/logout. Spikes S1, S3.
+- Acceptance criteria: AC10, AC11, AC16; AC12–AC13 for the Claude login; a group topic routed to a specialist profile cannot start the CLI (M3); deploy refuses to enable delegation while any non-owner allowlist entry exists, unless S1 proves G-a. If B4 cannot be built, delegation stays off and the PR documents the blocker for AC10.
+
+Decisions confirmed at plan approval (see the issue's plan comment): R1 and R2 accepted; G-b means lona is owner-DM-only while delegation is enabled; spec defaults (automatic fallback with one notice per window; aux on `:free` only; Claude Code only, Codex CLI optional).
