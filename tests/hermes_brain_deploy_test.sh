@@ -18,6 +18,7 @@ bash ./deploy.sh hermes up > deploy.log 2>&1
 cat >> .env <<'ENV'
 GROWTH_BRAIN_ENABLED=true
 GROWTH_BRAIN_OWNER_ID=1111
+HERMES_DASHBOARD_BIND=0.0.0.0
 ENV
 bash ./deploy.sh hermes brain-token --client hermes > token.log
 bash ./deploy.sh hermes up >> deploy.log 2>&1
@@ -39,6 +40,7 @@ assert config['mcp_servers']['brain']['headers']['Authorization'] == 'Bearer ${B
 assert config['platform_toolsets']['telegram'] == yaml.safe_load(Path('config/hermes/config.yaml').read_text())['platform_toolsets']['telegram']
 PY
 done
+grep -q 'HERMES_DASHBOARD_BIND is not loopback' deploy.log || fail 'dashboard bind missing warning'
 grep -q 'GROWTH_BRAIN_MCP_INTERNAL_HOST=brain' .env || fail 'internal Host not enabled'
 # Exact opt-in: all action paths overwrite an old enabled:true after template merge.
 for flag in false TRUE 1 ''; do

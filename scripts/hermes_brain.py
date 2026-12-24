@@ -7,6 +7,7 @@ import argparse
 import copy
 import fnmatch
 import http.client
+import ipaddress
 import os
 import re
 import stat
@@ -39,6 +40,7 @@ ENV_KEYS = {
     "TELEGRAM_GROUP_ALLOWED_CHATS",
     "GROWTH_BRAIN_MCP_BIND",
     "GROWTH_BRAIN_MCP_PORT",
+    "HERMES_DASHBOARD_BIND",
 }
 
 
@@ -70,7 +72,23 @@ def exposure_reason(env):
     return None
 
 
+def dashboard_warning(env):
+    bind = env.get("HERMES_DASHBOARD_BIND") or "127.0.0.1"
+    try:
+        loopback = (
+            bind == "localhost" or ipaddress.ip_address(bind.strip("[]")).is_loopback
+        )
+    except ValueError:
+        loopback = False
+    if not loopback:
+        print(
+            "WARN HERMES_DASHBOARD_BIND is not loopback; authenticated dashboard sessions can reveal credentials",
+            file=sys.stderr,
+        )
+
+
 def sync(home, env):
+    dashboard_warning(env)
     path = home / "config.yaml"
     if home.is_symlink() or path.is_symlink():
         raise ValueError("unsafe_config")
@@ -132,6 +150,7 @@ def secret(home):
 
 
 def doctor(home, env):
+    dashboard_warning(env)
     if env.get("GROWTH_BRAIN_ENABLED") != "true":
         return
     bind = env.get("GROWTH_BRAIN_MCP_BIND", "") or "127.0.0.1"

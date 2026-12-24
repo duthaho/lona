@@ -1,10 +1,18 @@
 """Run INSIDE the pinned image, offline; output only non-secret evidence."""
 
 import importlib.util
+import io
 import json
+import logging
 import os
+import secrets
+import shutil
 import subprocess
+import tarfile
 import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import yaml
@@ -15,8 +23,9 @@ def main():
         root = Path(temporary)
         os.environ["HERMES_HOME"] = str(root)
         # Private fixture created in the container; never a live token.
-        token = "fixture-" + os.urandom(24).hex()
-        secret = root / "brain_mcp.env"
+        token = secrets.token_urlsafe(32)
+        (root / "secrets").mkdir(mode=0o700)
+        secret = root / "secrets/brain_mcp.env"
         secret.write_text("BRAIN_MCP_TOKEN=" + token + "\n")
         secret.chmod(0o600)
         cfg = yaml.safe_load(Path("/fixture/config/hermes/config.yaml").read_text())
@@ -153,16 +162,137 @@ def main():
             assert token not in result.stdout + result.stderr
         import asyncio
 
-        from hermes_cli.web_routers.config_env import get_config
+        import httpx
+        from hermes_cli import web_server
 
-        dashboard_config = asyncio.run(get_config())
-        dashboard_hits = json.dumps(dashboard_config).count(token)
+        async def dashboard_roundtrip():
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=web_server.app),
+                base_url="http://127.0.0.1",
+            ) as client:
+                denied = await client.get("/api/config")
+                assert denied.status_code == 401
+                assert token not in denied.text
+                headers = {"X-Hermes-Session-Token": web_server._SESSION_TOKEN}
+                response = await client.get("/api/config", headers=headers)
+                assert response.status_code == 200
+                dashboard_config = response.json()
+                dashboard_hits = response.text.count(token)
+                saved = await client.put(
+                    "/api/config", json={"config": dashboard_config}, headers=headers
+                )
+                assert saved.status_code == 200
+                assert token not in saved.text
+                return dashboard_hits
+
+        dashboard_hits = asyncio.run(dashboard_roundtrip())
+        raw = (root / "config.yaml").read_text()
+        on_disk = yaml.safe_load(raw)
+        placeholder_ok = (
+            on_disk["mcp_servers"]["brain"]["headers"]["Authorization"]
+            == "Bearer ${BRAIN_MCP_TOKEN}"
+        )
         print(
-            f"Q1 CLI/dashboard config canary: config_show_hits=0 mcp_list_hits=0 dashboard_config_hits={dashboard_hits}"
+            f"Dashboard: unauth_status=401 unauth_canary_hits=0 authenticated_canary_hits={dashboard_hits} roundtrip_placeholder={placeholder_ok} disk_canary_hits={raw.count(token)}"
         )
-        assert dashboard_hits == 0, (
-            "Dashboard config response exposes the resolved MCP credential"
+        assert placeholder_ok and token not in raw
+        # Exercise the real deploy backup command using only private disposable state.
+        sandbox = root / "backup-sandbox"
+        (sandbox / "data").mkdir(parents=True)
+        shutil.copytree(
+            root,
+            sandbox / "data/hermes",
+            ignore=shutil.ignore_patterns("backup-sandbox"),
         )
+        shutil.copyfile("/fixture/deploy.sh", sandbox / "deploy.sh")
+        (sandbox / "backups").mkdir()
+        (sandbox / "backups/hermes-config-roundtrip.yaml").write_text(raw)
+        result = subprocess.run(
+            ["bash", "deploy.sh", "hermes", "backup"],
+            cwd=sandbox,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 0
+        assert token.encode() not in result.stdout + result.stderr
+        for path in (sandbox / "backups").glob("*.yaml"):
+            assert token not in path.read_text()
+        for path in (sandbox / "backups").glob("*.tar.gz"):
+            with tarfile.open(path) as archive:
+                assert not any(
+                    name.startswith("data/hermes/secrets")
+                    for name in archive.getnames()
+                )
+                for member in archive.getmembers():
+                    if member.isfile():
+                        assert token.encode() not in archive.extractfile(member).read()
+        print(
+            "Dashboard roundtrip: live_yaml_hits=0 config_backup_hits=0 tar_member_hits=0"
+        )
+
+        # Exercise Hermes's HTTP transport with authentication/rate-limit/timeout
+        # failures at debug level, keeping captured log contents private.
+        class FailureHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                if self.path == "/slow":
+                    time.sleep(0.2)
+                self.send_response(429 if self.path == "/busy" else 401)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        class FailureServer(ThreadingHTTPServer):
+            def handle_error(self, *_):
+                pass  # A timed-out fixture client may close before headers are sent.
+
+        from tools.mcp.transport import _build_mcp_http_client
+
+        logs = io.StringIO()
+        log_handler = logging.StreamHandler(logs)
+        loggers = [
+            logging.getLogger(name) for name in ["httpx", "httpcore", "tools.mcp"]
+        ]
+        levels = [logger.level for logger in loggers]
+        server = FailureServer(("127.0.0.1", 0), FailureHandler)
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        for logger in loggers:
+            logger.setLevel(logging.DEBUG)
+            logger.addHandler(log_handler)
+        try:
+
+            async def transport_failures():
+                for route in ["/auth", "/busy", "/slow"]:
+                    url = f"http://127.0.0.1:{server.server_port}" + route
+                    async with _build_mcp_http_client(
+                        httpx,
+                        url,
+                        headers={"Authorization": "Bearer " + token},
+                        timeout=httpx.Timeout(0.05),
+                        ssl_verify=True,
+                        client_cert=None,
+                    ) as client:
+                        try:
+                            response = await client.post(
+                                url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}
+                            )
+                            response.raise_for_status()
+                            raise AssertionError("Expected transport failure")
+                        except (httpx.HTTPStatusError, httpx.TimeoutException):
+                            pass
+
+            asyncio.run(transport_failures())
+            assert token not in logs.getvalue()
+        finally:
+            for logger, level in zip(loggers, levels, strict=True):
+                logger.removeHandler(log_handler)
+                logger.setLevel(level)
+            server.shutdown()
+            worker.join()
+            server.server_close()
+        print("MCP HTTP 401/429/timeout at debug: canary_hits=0")
 
 
 if __name__ == "__main__":

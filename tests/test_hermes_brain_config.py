@@ -112,3 +112,23 @@ class ConfigTests(unittest.TestCase):
                 )
             self.assertIn("not loopback", output.getvalue())
             self.assertNotIn("fixture-private", output.getvalue())
+
+    def test_dashboard_bind_warns_in_doctor_and_sync(self):
+        for bind in ["0.0.0.0", "192.0.2.17", "::", "external.invalid"]:
+            env = {
+                **self.env,
+                "GROWTH_BRAIN_ENABLED": "false",
+                "HERMES_DASHBOARD_BIND": bind,
+            }
+            with contextlib.redirect_stderr(io.StringIO()) as output:
+                brain.doctor(self.home, env)
+            self.assertIn(
+                "WARN HERMES_DASHBOARD_BIND is not loopback", output.getvalue()
+            )
+            self.assertNotIn(bind, output.getvalue())
+            _, warnings = self.reconcile(env)
+            self.assertIn("WARN HERMES_DASHBOARD_BIND is not loopback", warnings)
+        for bind in ["", "127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost"]:
+            with contextlib.redirect_stderr(io.StringIO()) as output:
+                brain.doctor(self.home, {"HERMES_DASHBOARD_BIND": bind})
+            self.assertEqual(output.getvalue(), "")

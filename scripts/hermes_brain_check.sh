@@ -2,8 +2,8 @@
 # Brain availability is warning-only; cron exposure participates in doctor notify/rc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ "$(sed -n 's/^GROWTH_BRAIN_ENABLED=//p' .env 2>/dev/null | head -1)" = true ] || exit 0
 python3 scripts/hermes_brain.py doctor || true
+[ "$(sed -n 's/^GROWTH_BRAIN_ENABLED=//p' .env 2>/dev/null | head -1)" = true ] || exit 0
 if ! "${CRONTAB_CMD:-crontab}" -l 2>/dev/null | grep -Fq '# lona-doctor-hermes'; then
   echo 'WARN Brain recall enabled without scheduled doctor; run ./deploy.sh hermes doctor install' >&2
 fi
