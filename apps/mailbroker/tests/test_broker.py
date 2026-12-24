@@ -810,6 +810,10 @@ class BrokerTests(unittest.TestCase):
         ]
         self.assertEqual(requirements, [])
         self.assertIn("--require-hashes", (app / "Dockerfile").read_text())
+        self.assertRegex(
+            (app / "Dockerfile").read_text().splitlines()[0],
+            r"^FROM python:3\.13-slim@sha256:[a-f0-9]{64}$",
+        )
 
 
 if __name__ == "__main__":

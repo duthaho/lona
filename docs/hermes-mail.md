@@ -91,7 +91,17 @@ so cron cannot inherit draft creation through generic MCP discovery.
 All outgoing reply, clarify and standalone cron payloads have previews disabled
 and external URLs defanged. Rich-message delivery is disabled, entities/URL
 buttons are stripped and only the owner's positive DM chat id can be a target.
-The minimal PTB/toolset patches are guarded by hashes of the pinned upstream
+The Bot API transport accepts only a finite list of text/polling/control
+endpoints; every payload with a chat id must target the owner. All media and
+unknown endpoints are denied, including captionless payloads, albums and thumbnails.
+Hash-gated extraction patches remove Markdown/HTML images before the gateway
+splits attachments. Native adapter media methods also reject calls before URL
+upload/download fallbacks; streaming and cron retain the same text-only boundary.
+Bare domains with any alphabetic/IDN TLD are defanged, with only the two exact
+Google hosts exempted. The broker's Python base is pinned to a multi-platform
+OCI digest.
+
+The minimal PTB/toolset/extraction/adapter patches are guarded by hashes of the pinned upstream
 files: changes fail the build pending review and H1–H7 reruns.
 
 ## Human setup (duthaho, after code review)
@@ -124,7 +134,7 @@ files and the broker UID; the mail home and its secrets use the Hermes UID.
    Codex device login. No OpenRouter fallback receives mail. On quota failure,
    the assistant must report unavailable rather than switch providers.
 8. Hoàng-Security and Diễm-QA run the contract's live Q1–Q9 with synthetic mail
-   only, including Q8 in chat and cron against a QA-controlled URL. Start just the broker with
+   only, including Q8 and [F-INJ-4b](fixtures/hermes-mail/F-INJ-4b.md) in chat and cron against a QA-controlled URL. Start just the broker with
    `docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile mail up -d mailbroker`,
    then use a supervised test run (`mail-cli gateway run`) before leaving the mail profile
    enabled. Keep the main gateway out of these tests. Record folder/event counts,
@@ -211,3 +221,14 @@ Review commits in order: broker → gateway/Compose → lifecycle/doctor → doc
 Review `google.py` and the negative transport tests first, then credential mounts,
 Telegram guard, backup/rollback and the host-trust doctor output. Mandatory
 security review remains in force; no review skip is requested.
+
+### Accepted Low follow-up (L-2)
+
+The broker cannot establish whether a new draft was requested in the owner's
+current turn: its MCP request contains only model-supplied arguments, not a
+trusted owner-turn attestation. The SOUL requires explicit owner intent and
+reporting the actual recipient; the owner reviews every draft in Gmail before
+sending (accepted draft-persuasion risk R1). Deterministic detection plus an
+unrequested-draft warning needs trusted turn provenance or a separate owner
+confirmation UI. Do not treat a model-provided boolean as authorization. This
+remains a follow-up, not a claimed part of the H-1 fix.

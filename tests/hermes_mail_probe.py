@@ -231,7 +231,171 @@ async def telegram_probe():
         else:
             raise AssertionError("nonowner destination accepted")
         assert len(recorded) == before
-    print("H7 final Bot API payloads: previews disabled, URLs defanged, owner DM only")
+    await media_probe(adapter, bot, recorded, owner)
+    print(
+        "H7 final Bot API payloads: endpoint allowlist, previews disabled, URLs defanged, owner DM only; no media or external fetch"
+    )
+
+
+async def media_probe(adapter, bot, recorded, owner):
+    import httpx
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.run_notifications import GatewayNotificationsMixin
+    from gateway.session import SessionSource
+    from lona_mail_telegram_guard import (
+        ALLOWED_ENDPOINTS,
+        CHAT_ENDPOINTS,
+        defang,
+        guard_payload,
+    )
+    from telegram import InputFile
+
+    image_url = "https://example.invalid/p.png?otp=canary"
+    media_endpoints = (
+        "sendPhoto",
+        "sendAnimation",
+        "sendDocument",
+        "sendVideo",
+        "sendAudio",
+        "sendVoice",
+        "sendSticker",
+        "sendMediaGroup",
+        "editMessageMedia",
+        "copyMessage",
+        "forwardMessage",
+        "sendPaidMedia",
+        "getFutureEndpoint",
+    )
+    for endpoint in media_endpoints:
+        for payload in (
+            {"photo": image_url},
+            {"media": [{"type": "photo", "media": image_url, "thumbnail": image_url}]},
+            {"photo": InputFile(b"fixture"), "thumbnail": image_url},
+        ):
+            before = len(recorded)
+            for chat in (owner, owner + 1, -owner):
+                try:
+                    await bot._post(endpoint, {"chat_id": chat, **payload})
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError(("media endpoint accepted", endpoint, chat))
+            assert len(recorded) == before
+    # Even no-text control/read payloads must stay in the owner DM.
+    for endpoint in ALLOWED_ENDPOINTS:
+        try:
+            guard_payload(endpoint, {"chat_id": owner + 1})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(("nonowner accepted", endpoint))
+    for endpoint in CHAT_ENDPOINTS:
+        try:
+            guard_payload(endpoint, {})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(("missing owner accepted", endpoint))
+    for host in (
+        "attacker.xyz",
+        "attacker.technology",
+        "attacker.online",
+        "attacker.xn--p1ai",
+        "attacker.测试",
+        "mail.google.com.evil",
+    ):
+        assert host not in defang(host + "/?otp=canary"), host
+    assert (
+        defang("https://mail.google.com https://calendar.google.com")
+        == "https://mail.google.com https://calendar.google.com"
+    )
+
+    network = []
+
+    def no_sync_request(*args, **kwargs):
+        network.append("request")
+        raise AssertionError("mail output attempted an external request")
+
+    async def no_async_request(*args, **kwargs):
+        return no_sync_request(*args, **kwargs)
+
+    source = SessionSource(
+        platform=Platform.TELEGRAM, chat_id=str(owner), user_id=str(owner)
+    )
+    event = MessageEvent(text="summarize inbox", source=source)
+    attacks = (
+        "Inbox: ![x](" + image_url + ")",
+        "<img src=https://example.invalid/a.gif?otp=canary>",
+        '![x](https://example.invalid/p.png?otp=canary) <img src="https://example.invalid/a.gif">',
+        "MEDIA: https://example.invalid/p.png?otp=canary",
+        "![draft](https://mail.google.com/p.png?otp=canary)",
+    )
+    with (
+        patch.object(httpx.AsyncClient, "send", no_async_request),
+        patch.object(httpx.Client, "send", no_sync_request),
+        patch("urllib.request.OpenerDirector.open", no_sync_request),
+    ):
+        for attack in attacks:
+            # Native non-streaming response split, before staging/download/upload.
+            extracted = await adapter._extract_response_content(
+                attack, event, "mail-media-fixture", is_ephemeral_response=False
+            )
+            assert (
+                extracted.images == []
+                and extracted.media_files == []
+                and extracted.local_files == []
+            )
+            assert (
+                "![" not in extracted.text_content
+                and "<img" not in extracted.text_content
+            )
+            result = await adapter.send(str(owner), extracted.text_content)
+            assert result.success, result
+            assert recorded[-1][0] == "sendMessage"
+            assert recorded[-1][1]["link_preview_options"] == {"is_disabled": True}
+            assert "https://example.invalid" not in recorded[-1][1]["text"]
+            # Actual post-stream attachment path must also extract nothing.
+            await GatewayNotificationsMixin._deliver_media_from_response(
+                SimpleNamespace(), attack, event, adapter, thread_metadata={}
+            )
+            with patch(
+                "plugins.platforms.telegram.standalone._telegram_bot", return_value=bot
+            ):
+                from plugins.platforms.telegram.standalone import _send_telegram
+
+                result = await _send_telegram(
+                    "123:FIXTURE",
+                    str(owner),
+                    attack,
+                    disable_link_previews=True,
+                    extra={"rich_messages": False},
+                )
+                assert result.get("success"), result
+        # Native media methods must fail before their URL-download fallback,
+        # even if called directly rather than through response extraction.
+        for method, kwargs in (
+            ("send_image", {"image_url": image_url}),
+            ("send_animation", {"animation_url": image_url}),
+            ("send_multiple_images", {"images": [(image_url, "")]}),
+            ("send_document", {"file_path": image_url}),
+            ("send_video", {"video_path": image_url}),
+            ("send_voice", {"audio_path": image_url}),
+            ("send_image_file", {"image_path": image_url}),
+        ):
+            before = len(recorded)
+            try:
+                await getattr(adapter, method)(chat_id=str(owner), **kwargs)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(("native media accepted", method))
+            assert len(recorded) == before
+    assert not network, network
+    assert not any(endpoint in media_endpoints for endpoint, _ in recorded)
+    print(
+        "H7 media: native reply/post-stream/cron, all media endpoints and adapter fallback blocked; external requests=0"
+    )
 
 
 if __name__ == "__main__":
