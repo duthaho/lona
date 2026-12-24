@@ -476,7 +476,9 @@ case "$ACTION" in
   brain-token)
     [ "$PLATFORM" = hermes ] || die "brain-token requires Hermes."
     command -v python3 >/dev/null 2>&1 || die "brain-token requires Python 3."
-    python3 apps/brain/brain/mcp_token.py data/brain
+    token_uid="$(env_val HERMES_UID)"; token_gid="$(env_val HERMES_GID)"
+    python3 apps/brain/brain/mcp_token.py data/brain \
+      --uid "${token_uid:-$(id -u)}" --gid "${token_gid:-$(id -g)}" "$@"
     ;;
   up)
     require_docker

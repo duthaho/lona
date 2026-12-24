@@ -17,7 +17,8 @@ from .api import server
 from .github import GitHub, GitHubPoller
 from .llm import LLM
 from .mcp import server as mcp_server
-from .mcp_token import load_digest
+from .mcp import validate_internal_host
+from .mcp_token import load_digests
 from .practice import Practice
 from .reflect import Reflect
 from .security import BrainError, load_patterns, owner_id, redact
@@ -72,7 +73,8 @@ def main():
             raise BrainError("missing_internal_token")
         root = Path(args.data_dir)
         if args.action == "serve":
-            load_digest(root)
+            validate_internal_host(os.environ.get("GROWTH_BRAIN_MCP_INTERNAL_HOST", ""))
+            load_digests(root)
         patterns = (
             load_patterns(root / "redaction.yaml")
             if (root / "redaction.yaml").exists()
@@ -158,6 +160,7 @@ def main():
             port=8771,
             public_port=int(os.environ.get("GROWTH_BRAIN_MCP_PORT", "8771")),
             public_host=os.environ.get("GROWTH_BRAIN_MCP_BIND", "127.0.0.1"),
+            internal_host=os.environ.get("GROWTH_BRAIN_MCP_INTERNAL_HOST", ""),
             cleaner=partial(redact, patterns=patterns),
         )
         try:

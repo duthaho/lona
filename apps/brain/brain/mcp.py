@@ -18,7 +18,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .mcp_token import load_digest
+from .mcp_token import load_digests
 from .security import BrainError, redact, safe_slug
 
 VERSIONS = {"2025-06-18", "2025-11-25"}
@@ -243,6 +243,13 @@ class RateLimit:
             return True
 
 
+def validate_internal_host(value):
+    if value and not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", value):
+        logging.getLogger(__name__).error("Invalid GROWTH_BRAIN_MCP_INTERNAL_HOST")
+        raise ValueError("invalid_GROWTH_BRAIN_MCP_INTERNAL_HOST")
+    return value
+
+
 def server(
     root,
     host="127.0.0.1",
@@ -252,8 +259,10 @@ def server(
     cleaner=redact,
     limiter=None,
     public_host=None,
+    internal_host="",
 ):
-    load_digest(root)  # Fail closed before opening the listener or the DB.
+    validate_internal_host(internal_host)
+    load_digests(root)  # Fail closed before opening the listener or the DB.
     reader = Reader(root, cleaner)
     limiter = limiter or RateLimit()
     # Explicit bind IPs only, never wildcard Host/Origin acceptance.
@@ -298,8 +307,15 @@ def server(
             authorities = {
                 f"{name}:{public_port or self.server.server_port}" for name in names
             }
+            internal_authority = f"{internal_host}:8771" if internal_host else None
+            if internal_authority:
+                authorities.add(internal_authority)
             if (
-                len(self.headers.get_all("Host", [])) != 1
+                (
+                    self.headers.get("Host") == internal_authority
+                    and "Origin" in self.headers
+                )
+                or len(self.headers.get_all("Host", [])) != 1
                 or self.headers["Host"] not in authorities
                 or len(self.headers.get_all("Origin", [])) > 1
                 or (
@@ -315,12 +331,14 @@ def server(
                 return False
             authorization = self.headers.get("Authorization", "")
             candidate = authorization[7:] if authorization.startswith("Bearer ") else ""
-            try:
-                valid = hmac.compare_digest(
-                    hashlib.sha256(candidate.encode()).digest(), load_digest(root)
-                )
-            except (OSError, ValueError):
-                valid = False
+            valid = False
+            if candidate:
+                try:
+                    candidate_digest = hashlib.sha256(candidate.encode()).digest()
+                    for digest in load_digests(root).values():
+                        valid |= hmac.compare_digest(candidate_digest, digest)
+                except (OSError, ValueError):
+                    valid = False
             if (
                 len(self.headers.get_all("Authorization", [])) != 1
                 or not candidate
