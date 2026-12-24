@@ -478,6 +478,28 @@ class AskTests(unittest.TestCase):
         config["fallback_providers"] = []
         self.assertEqual(models_for(config, env, "ask"), ["ask:free"])
 
+    def test_subscription_primary_never_enters_brain_chain(self):
+        config = {
+            "model": {"provider": "openai-codex", "default": "gpt-6-sol"},
+            "fallback_providers": [
+                {"provider": "openrouter", "model": "first:free"},
+                {"provider": "anthropic", "model": "subscription"},
+                {"provider": "openrouter", "model": "first:free"},
+                {"provider": "openrouter", "model": "last:free"},
+            ],
+        }
+        for kind in ("distill", "ask", "review", "grade"):
+            self.assertEqual(models_for(config, {}, kind), ["first:free", "last:free"])
+        self.assertEqual(
+            models_for(
+                config, {"GROWTH_BRAIN_MODEL_DISTILL": "custom:free"}, "distill"
+            ),
+            ["custom:free", "first:free", "last:free"],
+        )
+        config["fallback_providers"] = []
+        with self.assertRaisesRegex(BrainError, "missing_openrouter_models"):
+            models_for(config, {}, "distill")
+
     def test_restore_pending_ask_and_wiki_rebuild_on_new_root(self):
         source_id = self.seed("https://example.org/retrieval")
         self.output = self.answer(source_id)

@@ -26,10 +26,15 @@ from .store import Store
 
 
 def models_for(config, env, kind):
-    primary = (
-        env.get(f"GROWTH_BRAIN_MODEL_{kind.upper()}") or config["model"]["default"]
-    )
-    models = [primary]
+    primary = config.get("model") or {}
+    override = env.get(f"GROWTH_BRAIN_MODEL_{kind.upper()}")
+    models = [override] if override else []
+    if (
+        not override
+        and primary.get("provider", "openrouter") == "openrouter"
+        and primary.get("default")
+    ):
+        models.append(primary["default"])
     # Hermes v1.1 uses a provider chain; retain compatibility with old homes.
     fallbacks = config.get("fallback_providers", config.get("fallback_model", [])) or []
     if isinstance(fallbacks, dict):
@@ -42,6 +47,8 @@ def models_for(config, env, kind):
             and model not in models
         ):
             models.append(model)
+    if not models:
+        raise BrainError("missing_openrouter_models")
     return models
 
 
@@ -79,8 +86,6 @@ def main():
             store.rebuild()
             return
         config = yaml.safe_load(Path("/config/hermes.yaml").read_text())
-        if config["model"].get("provider", "openrouter") != "openrouter":
-            raise BrainError("unsupported_provider")
         prices = (
             json.loads((root / "prices.json").read_text())
             if (root / "prices.json").exists()
