@@ -151,7 +151,18 @@ def main():
             )
             assert result.returncode == 0
             assert token not in result.stdout + result.stderr
-        print("Q1 CLI canary: config_show_hits=0 mcp_list_hits=0")
+        import asyncio
+
+        from hermes_cli.web_routers.config_env import get_config
+
+        dashboard_config = asyncio.run(get_config())
+        dashboard_hits = json.dumps(dashboard_config).count(token)
+        print(
+            f"Q1 CLI/dashboard config canary: config_show_hits=0 mcp_list_hits=0 dashboard_config_hits={dashboard_hits}"
+        )
+        assert dashboard_hits == 0, (
+            "Dashboard config response exposes the resolved MCP credential"
+        )
 
 
 if __name__ == "__main__":

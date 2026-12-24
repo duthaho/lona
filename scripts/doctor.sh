@@ -275,6 +275,7 @@ run_probe() {
     # A subscription-only config (paid primary, no free fallbacks) has no
     # free chain to check — that is healthy, not degraded. Exit 0 so the
     # post-deploy quick check never cries wolf on such a setup.
+    [ "$QUIET" = 1 ] || say "$PLATFORM: no free models in the chain — checking platform health."
     chain="skip:no-models"
   fi
   [ "$chain" = skip:no-models ] || fetch_listing

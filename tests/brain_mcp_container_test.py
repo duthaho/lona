@@ -15,7 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
-from brain.mcp_token import generate
+from brain.mcp_token import generate, revoke
 
 image = sys.argv[1]
 name = "duth-283-mcp-" + uuid.uuid4().hex[:12]
@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory(dir="output") as directory:
     root = Path(directory).resolve()
     data = root / "data"
     token = generate(data)
+    hermes_token = generate(data, "hermes")
     config = root / "hermes.yaml"
     config.write_text("model:\n  provider: openrouter\n  default: fixture:free\n")
     with socket.socket() as probe:
@@ -58,6 +59,7 @@ with tempfile.TemporaryDirectory(dir="output") as directory:
         "TELEGRAM_ALLOWED_USERS": "1001",
         "GROWTH_BRAIN_INTERNAL_TOKEN": "fixture-" + "x" * 40,
         "GROWTH_BRAIN_MCP_PORT": str(port),
+        "GROWTH_BRAIN_MCP_INTERNAL_HOST": "brain",
     }.items():
         args += ["-e", key + "=" + value]
     try:
@@ -96,6 +98,40 @@ with tempfile.TemporaryDirectory(dir="output") as directory:
         assert response.status == 401
         response.read()
         conn.close()
+
+        def internal_request(credential, origin=None):
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            headers = {
+                "Host": "brain:8771",
+                "Authorization": "Bearer " + credential,
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            }
+            if origin is not None:
+                headers["Origin"] = origin
+            client.request(
+                "POST", "/mcp", '{"jsonrpc":"2.0","id":2,"method":"ping"}', headers
+            )
+            response = client.getresponse()
+            status = response.status
+            response.read()
+            client.close()
+            return status
+
+        assert internal_request(hermes_token) == 200
+        assert internal_request(hermes_token, "http://brain:8771") == 403
+        replacement = generate(data, "hermes")
+        assert internal_request(hermes_token) == 401
+        assert internal_request(replacement) == 200
+        revoke(data, "hermes")
+        assert internal_request(replacement) == 401
+        assert internal_request(token) == 200
+        logs = subprocess.run(["docker", "logs", name], check=True, capture_output=True)
+        for credential in [token, hermes_token, replacement]:
+            assert credential.encode() not in logs.stdout + logs.stderr
+        print(
+            "Named Hermes: internal Host, Origin rejection, rotate/revoke without restart, log canary PASS"
+        )
         print(
             "Docker sidecar: loopback MCP listener, four tools, auth, unpublished ingest PASS"
         )
