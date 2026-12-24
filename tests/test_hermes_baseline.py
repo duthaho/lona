@@ -72,7 +72,7 @@ class BaselineTest(unittest.TestCase):
         config = {
             "approvals": {
                 "mode": "manual",
-                "deny": ["owner-block", "git *push*"],
+                "deny": ["owner-block", "git *push*", "curl *-d*", "gh *api *-f*"],
                 "tools": {
                     "*github*merge*": "deny",
                     "mcp__github__create_issue": "allow",
@@ -85,6 +85,9 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(result["approvals"]["tools"]["*github*merge*"], "deny")
         self.assertEqual(result["approvals"]["tools"]["*github*create*"], "ask")
         self.assertIn("owner-block", result["approvals"]["deny"])
+        # Narrower new templates must not remove an operator's existing deny.
+        self.assertIn("curl *-d*", result["approvals"]["deny"])
+        self.assertIn("gh *api *-f*", result["approvals"]["deny"])
         self.assertIn("git *push*", result["approvals"]["deny"])
         self.assertIn("curl *--data*", result["approvals"]["deny"])
         self.assertIn("wget *--post*", result["approvals"]["deny"])

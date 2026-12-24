@@ -65,13 +65,30 @@ to require approval for every possible outbound shell program.
 ### Outbound shell floors (DUTH-315)
 
 Root config, all ten specialist templates and baseline migration now deny Git
-pushes, GitHub PR merges, `gh api` with POST/PUT/PATCH/DELETE (`-X` or
-`--method`), curl POST requests or data arguments, and wget POST arguments.
+pushes, GitHub PR writes (create/comment/review/close/edit/reopen/ready/lock/
+unlock/update-branch/merge), issue writes (including delete/transfer/pin/develop),
+repository create/delete/edit/fork/rename/archive/unarchive/sync/deploy-key writes,
+workflow run/enable/disable, gist create/edit/delete/rename, and all release and
+secret subcommands. Category write rules cover inherited flags before the verb
+as well as global flags before the category. `gh api` POST/PUT/PATCH/DELETE
+(`-X` or `--method`) also remain denied.
+
+Curl denies include POST requests, data arguments, `--json`, `--form` (including
+`--form-string`), `-F`, `-T` and `--upload-file`. Wget denies include `--post*`,
+`--method*` and `--body-*`.
 GitHub fields (`-f`, `-F`, `--field`, `--raw-field`) and `--input` are also
 denied because they imply POST without an explicit method. This deliberately
-blocks some read-only uses too: e.g. `gh api -X GET -f ...` and curl flags
-beginning with `-d`. Normal git status/diff, GitHub API reads without fields,
-curl HEAD and wget spider remain allowed by these floors.
+blocks some read-only uses too: e.g. `gh api -X GET -f ...`, wget with an explicit
+GET method, release/secret list, and curl short options beginning with `-d`.
+Hermes command globs are case-insensitive, so curl `-f` and `-t` are also denied
+by the upload floors for `-F`/`-T`. Normal git status/diff, GitHub API reads
+without fields, PR/issue/repo views, curl HEAD and wget spider remain allowed.
+Short curl options and gh API `-f`/`-F` are matched at argument boundaries:
+first option and later options are both covered, while URLs such as
+`https://example.invalid/admin-dashboard` and `repos/owner/my-files` are not
+blocked for merely containing `-d` or `-f`. Existing runtime deny entries are
+still preserved by migration, including an older overly broad rule if one
+was previously installed; removing such a rule needs operator review.
 
 The v1.1.0 command policy has an explicit `deny` list; per-tool rules can also
 match argument values (e.g. `terminal(command=...)` with ask). We choose command
@@ -90,7 +107,7 @@ shell-backed skills, with credentials isolated from coding profiles; review
 that boundary in DUTH-302/DUTH-303 before provisioning tokens. Removing only
 the Telegram terminal toolset is not credential isolation: delegated processes,
 plugins and other execution tools must also be considered. Command globs cover
-the listed operations, not arbitrary programs, alternate HTTP clients, uploads,
+the listed operations, not arbitrary programs, alternate HTTP clients,
 GET query exfiltration or arbitrary script bodies. Hoàng-Security review is
 required before these credentials are enabled.
 
