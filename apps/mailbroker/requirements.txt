@@ -1,0 +1,2 @@
+# The broker uses only Python's standard library. No runtime packages.
+# Keep --require-hashes in Dockerfile if a reviewed dependency is added later.
