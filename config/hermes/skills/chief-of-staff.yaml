@@ -1,0 +1,14 @@
+name: chief-of-staff
+description: Low-noise tech briefings, GitHub digest, release watcher and blog ideas
+local_skills:
+  - chief-of-staff
+  - chief-work
+  - chief-learning
+  - chief-blog
+  - chief-ops
+notes: |
+  No schedules or external messages are created by installation.
+  Enable BotFather Threaded Mode and configure topic IDs using
+  scripts/hermes_chief.py; follow docs/chief-of-staff.md.
+  GitHub reads use CHIEF_GITHUB_TOKEN, a dedicated read-only fine-grained token.
+  STT uses the local provider; no paid transcription provider is enabled.

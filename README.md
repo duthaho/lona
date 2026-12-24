@@ -6,6 +6,10 @@ with Docker Compose, connects them to Telegram, and uses OpenRouter or a
 supported subscription provider for models. Hermes deployments also include
 Cohub, a local workflow dashboard and control plane.
 
+Hermes offers an optional [chief-of-staff bundle](docs/chief-of-staff.md) for
+cited tech briefings, read-only GitHub digests, quiet release monitoring and
+blog idea capture from Telegram text or voice, organized into four topics.
+
 Hermes can optionally enable [Growth Brain](apps/brain/README.md) for owner-only
 Telegram capture, a cited, versioned Markdown wiki, and grounded answers via
 `ask: <question>` or `/b ask <question>`. Set `GROWTH_BRAIN_ENABLED`
