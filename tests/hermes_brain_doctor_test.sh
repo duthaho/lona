@@ -15,12 +15,15 @@ model: {provider: openrouter, default: 'alpha/one:free'}
 mcp_servers:
   brain: {enabled: false}
 YAML
-printf '\nGROWTH_BRAIN_ENABLED=true\n' >> .env
+printf '\nGROWTH_BRAIN_ENABLED="true"\nHERMES_IMAGE="registry.invalid/hermes:review"\n' >> .env
 printf '{"data":[{"id":"alpha/one:free"}]}' > "$STUB_DIR/models.json"
 mkdir -p "$SANDBOX/bin"
+unset HERMES_IMAGE
+export CRON_ARG_LOG="$SANDBOX/docker-args.log"
 export CRON_FIXTURE="$SANDBOX/cron-result"
 cat > bin/docker <<'DOCKER'
 #!/usr/bin/env bash
+printf '%s\n' "$@" > "$CRON_ARG_LOG"
 cat "$CRON_FIXTURE"
 DOCKER
 cat > bin/crontab <<'CRON'
@@ -33,6 +36,9 @@ printf 'BRAINCRON|job-7|cron\n' > "$CRON_FIXTURE"
 rc=0
 bash scripts/doctor.sh hermes --notify > issue.log 2>&1 || rc=$?
 assert_eq 1 "$rc" 'Brain cron affects fallback-level status'
+grep -Fxq 'registry.invalid/hermes:review' "$CRON_ARG_LOG" || fail 'audit ignored dotenv image'
+HERMES_IMAGE=registry.invalid/hermes:override bash scripts/hermes_brain_check.sh --warn > override.log 2>&1
+grep -Fxq 'registry.invalid/hermes:override' "$CRON_ARG_LOG" || fail 'audit ignored shell image override'
 grep -q 'job-7' issue.log || fail 'job id not reported'
 grep -q 'sendMessage' "$STUB_DIR/requests.log" || fail 'cron exposure did not notify owner'
 grep -q 'job-7=BRAINCRON' data/doctor-state-hermes || fail 'cron issue not in notification state'

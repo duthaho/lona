@@ -49,11 +49,7 @@ def env_values(path):
     for line in path.read_text().splitlines():
         key, sep, value = line.partition("=")
         if sep and key.strip() in ENV_KEYS:
-            values[key.strip()] = (
-                value
-                if key.strip() == "GROWTH_BRAIN_ENABLED"
-                else value.strip().strip("\"'")
-            )
+            values[key.strip()] = value.strip().strip("\"'")
     return values
 
 

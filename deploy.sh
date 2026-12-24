@@ -73,7 +73,19 @@ set_env_var() {
 }
 
 env_val() {
-  grep -E "^$1=" .env 2>/dev/null | head -1 | cut -d= -f2- || true
+  local value
+  value="$(grep -E "^$1=" .env 2>/dev/null | head -1 | cut -d= -f2- || true)"
+  case "$1" in
+    GROWTH_BRAIN_ENABLED|HERMES_IMAGE)
+      value="${value#"${value%%[![:space:]]*}"}"
+      value="${value%"${value##*[![:space:]]}"}"
+      case "$value" in
+        \"*\") value="${value#\"}"; value="${value%\"}" ;;
+        \'*\') value="${value#\'}"; value="${value%\'}" ;;
+      esac
+      ;;
+  esac
+  printf '%s\n' "$value"
 }
 
 require_docker() {

@@ -544,17 +544,25 @@ file (600, directory 700, owner `HERMES_UID`). It contains the secret name
 `BRAIN_MCP_TOKEN`. Do not copy its value into either `.env`, YAML, memory, chat or
 logs. The literal `secrets.command` helper reads it before MCP header interpolation.
 Never add that name or a matching wildcard to `terminal.env_passthrough`.
+Hermes provisioning writes its private secret file before publishing the new
+Brain digest. A failed secret write leaves the existing credential valid.
 After rotating the Hermes token, sync/reload the client so it reads the new file;
-the Brain listener needs no restart. Hermes can read its own token file; security accepts this Low residual because
-it already has the same read-only, redacted access through the tools.
+the Brain listener needs no restart. Hermes can read its own token file; security
+accepts this Low residual because it already has the same read-only, redacted access through the tools.
 
 `up`, `sync` and `config` reconcile `mcp_servers.brain.enabled` after template
-merging. Only exact `GROWTH_BRAIN_ENABLED=true` opts in. Recall additionally needs
+merging. Only the parsed value `GROWTH_BRAIN_ENABLED=true` opts in; optional
+dotenv quotes are accepted consistently by deploy, doctor and the Python
+reconciler. Recall additionally needs
 `TELEGRAM_ALLOWED_USERS` to contain only `GROWTH_BRAIN_OWNER_ID`, and both
 `TELEGRAM_GROUP_ALLOWED_USERS` and `TELEGRAM_GROUP_ALLOWED_CHATS` empty. This build
 uses that strict gate; group-route exceptions are not enabled. Multi-user and
 group bots keep ordinary Hermes chat and Brain capture behavior, with recall off.
 Root Telegram toolsets and team/topic profiles are unchanged.
+
+The cron audit uses the same image selection as Compose/self-update:
+exported `HERMES_IMAGE`, then `.env`, then the v1.1.0 default. It never pulls a
+missing audit image; unavailability remains an exit-affecting doctor issue.
 
 Hermes receives only `brain_search`, `brain_read_page` and `brain_list_skills`,
 lazily, with connect/call timeouts of 5/15 seconds. Team/topic profiles do not inherit
@@ -600,9 +608,13 @@ all entries dated, 1 means hygiene/usage needs attention, 2 means input unavaila
 or unsafe. It caps reads and refuses symlinks. It detects drift, not model
 compliance. The seven-day normal-use check remains a live follow-up (AC7).
 
-Both manual and pre-update backups exclude `data/hermes/secrets/`; restored
-Hermes cannot recover this credential from the archive. Re-run
-`brain-token --client hermes` after restore. Hashes on the Brain side remain in
+Both manual and pre-update backups exclude `data/hermes/secrets/`. A manual
+restore cannot recover this credential from the archive; re-run
+`brain-token --client hermes` after manual restore. Automatic self-update rollback
+copies the current live secret directory into the staged restore with `cp -a`,
+preserving file mode 600 and directory mode 700. Symlinks in the directory or
+its contents refuse restoration before live data is replaced. Missing live
+secrets produce a re-provision warning. Hashes on the Brain side remain in
 backups. `config`/`sync` back up old SOUL/config files before applying templates.
 Rollback recall by revoking `--revoke hermes`, disabling Brain recall via the
 environment gate and syncing, or restoring the prior SOUL/config copies. Revocation

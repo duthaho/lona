@@ -70,7 +70,7 @@ def atomic_write(dfd, name, content, *, uid=None, gid=None):
             pass
 
 
-def generate(root, client=None):
+def _store_digest(root, token, client=None):
     if client is not None:
         validate_client(client)  # Before building any path.
     directory = secret_directory(root)
@@ -85,11 +85,15 @@ def generate(root, client=None):
             and len(client_files(dfd)) >= MAX_CLIENTS
         ):
             raise ValueError("too_many_clients")
-        token = secrets.token_urlsafe(32)
         atomic_write(dfd, name, hashlib.sha256(token.encode()).hexdigest() + "\n")
-        return token
     finally:
         os.close(dfd)
+
+
+def generate(root, client=None):
+    token = secrets.token_urlsafe(32)
+    _store_digest(root, token, client)
+    return token
 
 
 def read_digest(dfd, name):
@@ -218,12 +222,13 @@ def main():
             revoke(args.root, args.revoke)
             print("MCP client revoked")
         else:
-            token = generate(args.root, args.client)
             if args.client == "hermes":
+                token = secrets.token_urlsafe(32)
                 write_hermes_secret(args.hermes_home, token, args.uid, args.gid)
+                _store_digest(args.root, token, args.client)
                 print("Hermes MCP credential provisioned")
             else:
-                print(token)
+                print(generate(args.root, args.client))
     except (OSError, ValueError):
         parser.exit(1, "Cannot manage MCP token: unavailable or unsafe storage\n")
 

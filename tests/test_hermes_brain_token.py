@@ -74,6 +74,8 @@ class TokenCLITests(unittest.TestCase):
                 self.assertFalse(self.root.exists())
         self.assertEqual(self.run_cli("--client", "hermes").returncode, 0)
         path = self.home / "secrets/brain_mcp.env"
+        digest = self.root / "secrets/mcp_tokens/hermes.sha256"
+        previous_digest = digest.read_bytes()
         path.unlink()
         target = self.home / "untouched"
         target.write_text("same")
@@ -82,6 +84,10 @@ class TokenCLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
         self.assertEqual(target.read_text(), "same")
+        self.assertTrue(
+            digest.read_bytes() == previous_digest,
+            "Failed secret write invalidated the old credential",
+        )
 
 
 if __name__ == "__main__":

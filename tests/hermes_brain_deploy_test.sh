@@ -42,6 +42,17 @@ PY
 done
 grep -q 'HERMES_DASHBOARD_BIND is not loopback' deploy.log || fail 'dashboard bind missing warning'
 grep -q 'GROWTH_BRAIN_MCP_INTERNAL_HOST=brain' .env || fail 'internal Host not enabled'
+# Quotes are dotenv syntax, consistent across Python, deploy and cron audit.
+for quoted in '"true"' "'true'"; do
+  sed -i "s/^GROWTH_BRAIN_ENABLED=.*/GROWTH_BRAIN_ENABLED=$quoted/" .env
+  bash ./deploy.sh hermes up >> deploy.log 2>&1
+  python3 - <<'PYQUOTE'
+import yaml
+from pathlib import Path
+assert yaml.safe_load(Path('data/hermes/config.yaml').read_text())['mcp_servers']['brain']['enabled'] is True
+assert 'GROWTH_BRAIN_MCP_INTERNAL_HOST=brain' in Path('.env').read_text()
+PYQUOTE
+done
 # Exact opt-in: all action paths overwrite an old enabled:true after template merge.
 for flag in false TRUE 1 ''; do
   sed -i "s/^GROWTH_BRAIN_ENABLED=.*/GROWTH_BRAIN_ENABLED=$flag/" .env

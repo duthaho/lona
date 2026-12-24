@@ -1,7 +1,7 @@
 # DUTH-301 implementation evidence
 
-2026-12-24 UTC; application/probe commit `0a4e66f` on PR #53 (documentation-only
-commit follows), based on
+2026-12-24 UTC; initial dashboard probe at `0a4e66f`, with code-review follow-up
+checks recorded below on PR #53; based on
 `main` `4176725`. All fixtures were private; no production database, provider or
 Telegram account was used. Container state and the run-specific Brain image were
 removed after the smoke test.
@@ -37,7 +37,7 @@ override is installed. The upstream report is drafted using fake values at
 | --- | --- |
 | `TMPDIR="$(cd ../test-tmp && pwd)" PATH="$PWD/.venv/bin:$PATH" bash tests/run.sh` | 26 shell suites pass, 0 fail |
 | `PYTHONPATH=apps/brain .venv/bin/python -m unittest discover -s apps/brain/tests -v` | 154 pass |
-| `.venv/bin/python -m unittest discover -s tests -p 'test_hermes_brain_*.py' -q` | 13 pass (also selected by shell wrappers) |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_hermes_brain_*.py' -q` | 14 pass (also selected by shell wrappers) |
 | `bash scripts/verify_hermes_brain.sh` | Pass on stock v1.1.0: unauth 401; round-trip placeholder preserved; YAML/config-backup/tar canary hits 0; HTTP error/debug logs 0 |
 | `docker build -t lona-brain-duth301-543d0761 -f apps/brain/Dockerfile .` | Pass |
 | `PYTHONPATH=apps/brain .venv/bin/python tests/brain_mcp_container_test.py lona-brain-duth301-543d0761` | Pass; exact test container removed; image tag then removed |
@@ -49,12 +49,13 @@ override is installed. The upstream report is drafted using fake values at
 | `pip-audit -r ../brain-audit-requirements.txt --progress-spinner off` | No known vulnerabilities; installed dependencies PyYAML 6.0.5, fsrs 6.3.4, typing-extensions 4.16.0 |
 | `gitleaks detect --source . --log-opts 'origin/main..HEAD' --redact --no-banner` | No leaks in implementation commits; rerun over final PR head before delivery |
 
-The 154-test Brain suite and Brain build/container smoke evidence are reused:
-`apps/brain` source/tests are unchanged since those successful checks at
-`af90e2f`. Dashboard follow-up re-ran all 26 shell suites, the 13 host Hermes
-Brain tests, the stock-image probe, Ruff/shell checks and new-helper Bandit.
-Dependencies are unchanged since the recorded pip-audit. Gitleaks is rerun on the
-final commits before handoff.
+The code-review follow-up re-ran all 154 Brain tests after changing CLI token
+publication order, all 26 shell suites, and all 14 host Hermes Brain tests.
+The earlier Docker auth/Host/Origin smoke and stock-image dashboard probe remain
+evidence for unchanged server/transport behavior; those image checks are not
+claimed as fresh executions for this follow-up. Audit image selection and quoted
+dotenv values are covered by new host regressions. Dependencies are unchanged
+since pip-audit. Gitleaks is rerun over the final commits before handoff.
 
 Hermes image: `nousresearch/hermes-agent:v1.1.0`, id
 `sha256:33935c28e77a282086c6e976adb9887221b846fa7f8ef775a93b8b5d47f0c84e`.
@@ -100,3 +101,22 @@ memory-poisoning and secret-draft canaries), AC8/10 promotion and confirmation,
 and AC14 end-to-end model degradation remain QA work against the unchanged pinned image. Offline transport checks do not replace those transcripts. AC7 remains
 PENDING until seven days of ordinary owner use; follow-up belongs to Phương-CTO/QA
 as agreed. Full long-lived Hermes 401/timeout/debug log scanning is also pending.
+
+## Code-review follow-up
+
+The rollback regression fails on pre-fix `2f86f35` with a missing live Brain
+credential, and passes after preserving the current secret directory before the
+restore swap. Coverage also checks a credential refreshed during canary, modes
+600/700, and refusal of symlinked directories/files with their targets untouched.
+Manual/pre-update tar contents still exclude plaintext.
+
+The CLI failed-secret-write regression also fails on `2f86f35` (old digest was
+replaced first) and passes with secret-first publication. Quote parsing is
+consistent for `GROWTH_BRAIN_ENABLED` across deploy/update/audit/Python. The audit
+honors shell → dotenv → default `HERMES_IMAGE`; a stub checks dotenv and shell
+overrides without pulling any image. These checks are offline and isolated.
+
+Doctor's empty-chain branch intentionally continues health/subscription/Brain
+checks instead of returning success early. It retains the no-model explanation;
+health issues can now affect its exit status in that branch. The PR description
+records this behavior change for subscription-only configurations.

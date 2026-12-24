@@ -132,3 +132,18 @@ class ConfigTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()) as output:
                 brain.doctor(self.home, {"HERMES_DASHBOARD_BIND": bind})
             self.assertEqual(output.getvalue(), "")
+
+    def test_quoted_opt_in_matches_other_dotenv_values(self):
+        env_path = self.home / "fixture.env"
+        for raw, expected in [
+            ('"true"', True),
+            ("'true'", True),
+            ('"false"', False),
+            ('"TRUE"', False),
+        ]:
+            env_path.write_text(
+                f"GROWTH_BRAIN_ENABLED={raw}\nGROWTH_BRAIN_OWNER_ID=1001\nTELEGRAM_ALLOWED_USERS=1001\n"
+            )
+            env = brain.env_values(env_path)
+            config, _ = self.reconcile(env)
+            self.assertEqual(config["mcp_servers"]["brain"]["enabled"], expected)
