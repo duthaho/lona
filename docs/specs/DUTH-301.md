@@ -104,6 +104,7 @@ Review
 - **Shared rate limit (design R3):** Hermes and other clients share 60 requests/minute. 429 is handled as "Brain busy". Per-client limits are a follow-up only if QA sees starvation.
 - **Manual promotion step (design R2):** P1 needs the owner to send the `note:` block. Accepted for now; P3 is the follow-up.
 - **Policy compliance is model behavior:** the prune/promote rules are followed by the model, not enforced by code. The checker (AC6) and the 7-day live check (AC7) detect drift; they do not prevent it.
+- **Durable-memory retention during outages:** when Brain is disabled or cannot verify a captured page, durable entries are retained even after owner confirmation. If they fill hot memory, new writes can still be refused; AC7 monitors this availability risk. Entries are not discarded automatically to make room.
 - **Prompt growth:** three more tool schemas on the root profile. `lazy: true` and `tools.tool_search: auto` stay on, and the build reports `hermes prompt-size` before and after.
 
 ## Open questions
