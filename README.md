@@ -9,6 +9,8 @@ Cohub, a local workflow dashboard and control plane.
 Hermes offers an optional [chief-of-staff bundle](docs/chief-of-staff.md) for
 cited tech briefings, read-only GitHub digests, quiet release monitoring and
 blog idea capture from Telegram text or voice, organized into four topics.
+An optional [weekly Ops usage digest](docs/hermes-usage.md) reports local token
+counter changes and run failures without additional model calls.
 
 Hermes can optionally enable [Growth Brain](apps/brain/README.md) for owner-only
 Telegram capture, a cited, versioned Markdown wiki, and grounded answers via
