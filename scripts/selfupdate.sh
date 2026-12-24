@@ -93,7 +93,7 @@ make_backup() {
       dc exec -T brain brain snapshot >/dev/null || return 1
     fi
   fi
-  (umask 077; tar czf "$f" --warning=no-file-changed "${paths[@]}" 2>/dev/null) || rc=$?
+  (umask 077; tar czf "$f" --warning=no-file-changed --exclude='data/hermes/secrets' "${paths[@]}" 2>/dev/null) || rc=$?
   [ ! -f "$f" ] || chmod 600 "$f"
   if [ "$rc" -le 1 ]; then
     printf '%s' "$f"
@@ -145,6 +145,9 @@ restore_backup() { # archive
     mv "$tmp/data/brain" data/brain
   fi
   rm -rf "$tmp"
+  if [ "$PLATFORM" = hermes ]; then
+    warn "Hermes secret files are excluded from backups; re-provision Brain recall with ./deploy.sh hermes brain-token --client hermes after restore."
+  fi
 }
 
 # Canary: the new container must prove itself healthy. Success is `running`

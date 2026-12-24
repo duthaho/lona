@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Real doctor reporting/rc/notify; Docker resolver transport is stubbed here.
+# shellcheck source=tests/helpers.sh
+source "$(dirname "$0")/helpers.sh"
+sandbox_setup
+trap 'stub_stop; sandbox_teardown' EXIT
+cd "$SANDBOX" || exit
+stub_start
+export OPENROUTER_BASE_URL="$STUB_URL/api/v1"
+export TELEGRAM_API_BASE="$STUB_URL"
+export DOCTOR_HTTP_TIMEOUT=2
+mkdir -p data/hermes
+cat > data/hermes/config.yaml <<'YAML'
+model: {provider: openrouter, default: 'alpha/one:free'}
+mcp_servers:
+  brain: {enabled: false}
+YAML
+printf '\nGROWTH_BRAIN_ENABLED=true\n' >> .env
+printf '{"data":[{"id":"alpha/one:free"}]}' > "$STUB_DIR/models.json"
+mkdir -p "$SANDBOX/bin"
+export CRON_FIXTURE="$SANDBOX/cron-result"
+cat > bin/docker <<'DOCKER'
+#!/usr/bin/env bash
+cat "$CRON_FIXTURE"
+DOCKER
+cat > bin/crontab <<'CRON'
+#!/usr/bin/env bash
+printf '# lona-doctor-hermes\n'
+CRON
+chmod +x bin/*
+export PATH="$SANDBOX/bin:$PATH"
+printf 'BRAINCRON|job-7|cron\n' > "$CRON_FIXTURE"
+rc=0
+bash scripts/doctor.sh hermes --notify > issue.log 2>&1 || rc=$?
+assert_eq 1 "$rc" 'Brain cron affects fallback-level status'
+grep -q 'job-7' issue.log || fail 'job id not reported'
+grep -q 'sendMessage' "$STUB_DIR/requests.log" || fail 'cron exposure did not notify owner'
+grep -q 'job-7=BRAINCRON' data/doctor-state-hermes || fail 'cron issue not in notification state'
+printf 'OK|brain-cron|cron\n' > "$CRON_FIXTURE"
+bash scripts/doctor.sh hermes --notify > healthy.log 2>&1
+# Unavailable/unparseable resolver output fails closed without echoing it.
+printf 'PRIVATE-CANARY prompt and destination\n' > "$CRON_FIXTURE"
+rc=0
+bash scripts/doctor.sh hermes > invalid.log 2>&1 || rc=$?
+assert_eq 1 "$rc" 'unsafe resolver output fails closed'
+! grep -q 'PRIVATE-CANARY' invalid.log || fail 'resolver output leaked'
+printf 'BRAINCRON|unreadable|cron\n' > "$CRON_FIXTURE"
+rc=0
+bash scripts/doctor.sh hermes > unreadable.log 2>&1 || rc=$?
+assert_eq 1 "$rc" 'unreadable job affects status'
+# Deploy's warning form must preserve a successful action status.
+bash scripts/hermes_brain_check.sh --warn > warn.log 2>&1
+grep -q 'unreadable' warn.log || fail 'warning form omitted issue'
+cat > bin/crontab <<'CRON'
+#!/usr/bin/env bash
+exit 1
+CRON
+bash scripts/hermes_brain_check.sh --warn > no-schedule.log 2>&1
+grep -q 'without scheduled doctor' no-schedule.log || fail 'missing monitoring not warned'
+echo '   Brain cron status, notify, failure privacy and schedule warning ok'

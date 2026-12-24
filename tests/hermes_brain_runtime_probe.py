@@ -1,6 +1,6 @@
 """Run INSIDE the pinned image, offline; output only non-secret evidence."""
 
-import copy
+import importlib.util
 import json
 import os
 import subprocess
@@ -27,16 +27,7 @@ def main():
                 "helper_timeout_seconds": 3,
             }
         }
-        cfg["mcp_servers"] = {
-            "brain": {
-                "url": "http://brain:8771/mcp",
-                "enabled": True,
-                "headers": {"Authorization": "Bearer ${BRAIN_MCP_TOKEN}"},
-                "tools": {
-                    "include": ["brain_search", "brain_read_page", "brain_list_skills"]
-                },
-            }
-        }
+        cfg["mcp_servers"]["brain"]["enabled"] = True
         (root / "config.yaml").write_text(yaml.safe_dump(cfg))
         from hermes_cli.env_loader import load_hermes_dotenv
 
@@ -125,21 +116,42 @@ def main():
                 sort_keys=True,
             )
         )
-        assert "brain" in cron and "brain" in default_job and "brain" in explicit_job
-        proposed = copy.deepcopy(cfg)
-        proposed.setdefault("platform_toolsets", {})["cron"] = ["memory", "no_mcp"]
-        assert "brain" not in _get_platform_tools(proposed, "cron")
-        assert "brain" not in _resolve_cron_enabled_toolsets({}, proposed)
-        # Per-job overrides bypass the platform gate; demonstrate this instead of claiming isolation.
-        assert "brain" in _resolve_cron_enabled_toolsets(
-            {"enabled_toolsets": ["memory"]}, proposed
+        assert "brain" not in cron and "brain" not in default_job
+        assert "brain" in explicit_job
+        spec = importlib.util.spec_from_file_location(
+            "brain_cron", "/fixture/scripts/hermes_brain_cron.py"
         )
-        assert "brain" not in _resolve_cron_enabled_toolsets(
-            {"enabled_toolsets": ["memory", "no_mcp"]}, proposed
-        )
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        cron_dir = root / "cron"
+        cron_dir.mkdir(exist_ok=True)
+
+        def audit(jobs):
+            (cron_dir / "jobs.json").write_text(json.dumps({"jobs": jobs}))
+            return checker.audit(root)
+
+        assert audit([{"id": "default"}]) == []
+        assert audit([{"id": "exposed", "enabled_toolsets": ["memory"]}]) == ["exposed"]
+        assert audit([{"id": "alias", "enabled_toolsets": ["mcp-brain"]}]) == ["alias"]
+        assert audit([{"id": "safe", "enabled_toolsets": ["memory", "no_mcp"]}]) == []
+        assert audit([{"id": "empty", "enabled_toolsets": []}]) == []
+        assert audit([{"id": "bad-type", "enabled_toolsets": "memory"}]) == ["bad-type"]
+        assert audit(
+            [{"id": "unknown", "enabled_toolsets": ["unresolvable-toolset"]}]
+        ) == ["unknown"]
+        assert audit(
+            [{"id": "bad\nPRIVATE-CANARY", "enabled_toolsets": ["memory"]}]
+        ) == ["invalid-id"]
         print(
-            "AC3 proposed: platform_no_mcp_blocks_default=true blocks_explicit_jobs=false per_job_no_mcp_required=true"
+            "AC3 cron: default_brain=false per_job_exposure_detected=true no_mcp_ok=true invalid_job_closed=true"
         )
+        for command in [["hermes", "config", "show"], ["hermes", "mcp", "list"]]:
+            result = subprocess.run(
+                command, capture_output=True, text=True, check=False
+            )
+            assert result.returncode == 0
+            assert token not in result.stdout + result.stderr
+        print("Q1 CLI canary: config_show_hits=0 mcp_list_hits=0")
 
 
 if __name__ == "__main__":

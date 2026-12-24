@@ -214,10 +214,17 @@ seed_config() {
 }
 
 seed_brain() {
+  if [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ]; then
+    set_env_var GROWTH_BRAIN_MCP_INTERNAL_HOST brain
+  else
+    set_env_var GROWTH_BRAIN_MCP_INTERNAL_HOST ""
+  fi
+  python3 scripts/hermes_brain.py sync || die "Brain recall configuration could not be reconciled."
   [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ] || return 0
   mkdir -p data/brain data/hermes/plugins/growth-brain
   chmod 700 data/brain
-  [ -f data/brain/secrets/mcp_token.sha256 ] || die "Run ./deploy.sh hermes brain-token before enabling brain; save its one-time output securely."
+  PYTHONPATH=apps/brain python3 -c 'from brain.mcp_token import load_digests; load_digests("data/brain")' >/dev/null 2>&1 \
+    || die "Run ./deploy.sh hermes brain-token (or --client hermes) before enabling brain."
   local mcp_bind
   mcp_bind="$(env_val GROWTH_BRAIN_MCP_BIND)"
   case "${mcp_bind:-127.0.0.1}" in
@@ -228,6 +235,18 @@ seed_brain() {
   cp -R apps/brain/brain data/hermes/plugins/growth-brain/
   [ -f data/brain/redaction.yaml ] || cp config/brain/redaction.yaml data/brain/redaction.yaml
   cp data/brain/redaction.yaml data/hermes/plugins/growth-brain/brain/redaction.yaml
+}
+
+apply_hermes_soul() {
+  if [ -f config/hermes/SOUL.md ] && ! cmp -s config/hermes/SOUL.md data/hermes/SOUL.md; then
+    mkdir -p backups
+    chmod 700 backups
+    if [ -f data/hermes/SOUL.md ]; then
+      cp data/hermes/SOUL.md "backups/hermes-SOUL-$(date +%Y%m%d-%H%M%S).md"
+    fi
+    cp config/hermes/SOUL.md data/hermes/SOUL.md
+    say "Applied orchestrator SOUL (prior copy in backups/ if it existed)"
+  fi
 }
 
 sync_brain_plugin() {
@@ -497,6 +516,7 @@ case "$ACTION" in
       # Persist selection before the gateway loads plugins on its first start.
       sync_brain_plugin
       dc up -d --build
+      bash scripts/hermes_brain_check.sh --warn
     else
       dc pull "$PLATFORM"
       dc up -d
@@ -574,6 +594,12 @@ except Exception as e:
         fi
         ;;
     esac
+    if [ "$PLATFORM" = hermes ]; then
+      seed_brain
+      apply_hermes_soul
+      sync_brain_plugin
+      bash scripts/hermes_brain_check.sh --warn
+    fi
     say "Applying config (restarting $PLATFORM)"
     dc restart
     ;;
@@ -630,13 +656,12 @@ os.replace(tmp, os.environ['LIVE'])
 print('   template keys applied:', ', '.join(sorted(tmpl)))
 print('   live-only keys preserved:', ', '.join(live_only) or '(none)')
 PY
-        if [ -f config/hermes/SOUL.md ] && ! cmp -s config/hermes/SOUL.md data/hermes/SOUL.md; then
-          [ ! -f data/hermes/SOUL.md ] || cp data/hermes/SOUL.md "backups/hermes-SOUL-$ts.md"
-          cp config/hermes/SOUL.md data/hermes/SOUL.md
-          say "Applied orchestrator SOUL (prior copy in backups/ if it existed)"
-        fi
+        apply_hermes_soul
         python3 scripts/hermes_team.py sync --templates config/hermes --home data/hermes \
           || die "Enterprise team sync failed — inspect team assets before restarting."
+        seed_brain
+        sync_brain_plugin
+        bash scripts/hermes_brain_check.sh --warn
         propagate_hermes_secrets
         if is_running; then
           say "Applying merged config (restarting hermes)"
@@ -687,7 +712,7 @@ PY
     # Exit 1 = "file changed as we read it" — expected while the gateway is
     # live (SQLite WAL churn); the archive is still usable. Exit ≥2 is fatal.
     rc=0
-    (umask 077; tar czf "$f" --warning=no-file-changed "${paths[@]}") || rc=$?
+    (umask 077; tar czf "$f" --warning=no-file-changed --exclude='data/hermes/secrets' "${paths[@]}") || rc=$?
     chmod 600 "$f"
     [ "$rc" -le 1 ] || die "Backup failed (tar exit $rc)"
     say "Backup written: $f"
