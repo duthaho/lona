@@ -257,3 +257,5 @@ data/                          Runtime state (generated and git-ignored)
 ## License
 
 [MIT](LICENSE)
+
+The optional [isolated Gmail/Calendar assistant](docs/hermes-mail.md) uses a separate bot and OAuth broker; it is disabled by default.
