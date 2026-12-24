@@ -312,11 +312,12 @@ No credential is ever pasted into the repo, `.env`, an issue, a PR or a comment.
 - R2 **Mail content to the model provider (accepted by the decision to use Hermes).** Mail bodies go to OpenAI via the Codex subscription. No free-provider fallback.
 - R3 **Telegram link previews.** If v1.1.0 cannot disable previews, a model-written URL could leak data via the preview crawler. Build reports; Hoàng-Security decides (strip URLs in model output, or accept).
 - R4 **Refresh token expiry / unverified app.** If the consent screen stays in Testing, the refresh token expires after 7 days; `doctor` warns on `invalid_grant`. Google could restrict unverified apps using restricted scopes in future; then the fallback is a Google Workspace account with an Internal app.
-- R5 **Two Hermes instances to update.** `hermes-mail` follows `HERMES_IMAGE`; a version that changes tool resolution is caught by H1 before rollout.
+- R5 **Two Hermes instances to update.** `hermes-mail` follows `HERMES_IMAGE`; a version that changes tool resolution is caught by H1 in CI and by the self-update gate C6 before rollout.
+- R6 **Host-level access (High, needs duthaho's decision).** Any user or process in the server's `docker` or `sudo` group can `docker exec` into `mailbroker` or mount `data/mailbroker` and read the refresh token, which can send mail. On this server that includes the Multica agent runtime. See Plan, threat model.
 
 ## Open questions
 
-None blocking. The amended AC text in D2 needs duthaho's approval at the `plan` step, before implementation.
+None blocking the build. duthaho decides at the `plan` step: the amended AC text in D2, and R6 (see Plan). R6 gates `MAIL_ENABLED=true`, not implementation.
 
 ## Rollout and rollback
 
@@ -325,4 +326,134 @@ None blocking. The amended AC text in D2 needs duthaho's approval at the `plan` 
 
 ## Plan
 
-(added at the `plan` step)
+### Design summary
+
+The design is D1–D7 above, reviewed by Trung-PM (round 2 APPROVE at `6033c1f`). The plan adds Hoàng-Security's threat model and the controls and tests it requires. These are **binding for the build**, and where they conflict with D1–D6, these win:
+
+- **D1 allowlist:** the allowlist key is (host, method, path, allowed query-parameter names). Gmail paths are accepted only on `gmail.googleapis.com` and Calendar paths only on `www.googleapis.com`. `userId` must be `me`. The wrapper rejects every request header except `Authorization`, `Content-Type` and `Accept`. `batch` and `/upload/` paths are never allowed. `tokeninfo` is called with the access token in the POST body, not the query string.
+- **Broker dependencies:** stdlib + `httpx` + `google-auth` at most, pinned with hashes and installed with `pip --require-hashes`.
+- **D5 untrusted data:** every text field from mail and calendar is wrapped or escaped, and tagged `untrusted: true`. That covers body, `subject`, sender display name, `snippet`, event `summary`, `location`, attendee names and description. Unicode tag characters (U+E0000–E007F), bidi controls and zero-width characters are stripped. Non-text parts and attachment data never appear in output.
+- **MCP limits:** request bodies > 1 MB return 413. JSON-RPC batch arrays are rejected. Concurrent calls with the same `request_id` produce one draft (SQLite transaction on `state.db`).
+- **Telegram link previews (R3, not accepted):** previews must be off on every outgoing path (reply, `clarify`, cron result). The fix is tried in this order:
+  1. Hermes v1.1.0 config.
+  2. An outgoing-message hook or plugin.
+  3. A derived image `lona/hermes-mail` FROM the pinned image, with a minimal Telegram adapter patch. The build fails if the patched upstream file's hash changes.
+
+  In every case, outgoing text also has URLs defanged (`hxxps://`, `[.]`), except `mail.google.com` and `calendar.google.com`. `MAIL_ENABLED=true` must not be set until H7 and Q8 pass.
+- **Self-update gate (R5):** the `hermes-mail` canary runs the H1 tool-set check. A mismatch rolls back to the previous image.
+- **Revoke (UC6):** `mail-revoke` also rotates `MAILBROKER_TOKEN`. D7 adds the manual step of revoking the mail bot token with BotFather `/revoke`.
+- **Backup ownership:** `data/mailbroker` is owned by `MAILBROKER_UID`, so host `tar` cannot read it. `backup` exports `state.db` and `audit.log` via `dc exec mailbroker`, without secrets. Backups of `data/hermes-mail/sessions` contain mail content and stay mode 600 in `backups/` (700). Accepted.
+- **D7 additions:**
+  - duthaho checks every draft in Gmail before sending; the bot's description of the recipient is not a control.
+  - Do not use the agent account to sign up for high-value services, because all of its mail, including OTPs, passes through OpenAI (R2).
+  - The PR attaches a screenshot of the consent screen showing exactly the three D2 scopes (R4).
+
+### Threat model (Hoàng-Security, summary)
+
+**Assets:**
+- A1: refresh token + client secret. This can send mail.
+- A2: access token.
+- A3: mail and calendar content, including OTPs and reset links.
+- A4: `MAILBROKER_TOKEN`.
+- A5: mail bot token.
+- A6: trust in the Drafts folder.
+- A7: Codex login of `hermes-mail`.
+
+**Actors:**
+- T1: anyone who can mail or invite the agent account (the primary actor).
+- T2: a prompt-injected `lona-hermes` profile, Cohub or Brain.
+- T3: a compromised dependency or Hermes image.
+- T4: anyone with Docker or root access on the host.
+- T5: readers of backups or logs.
+- T6: Telegram third parties.
+
+| # | Path | Residual | Control |
+|---|---|---|---|
+| P1 | Google API side doors: batch, upload, method override, wrong host, other `userId` | Low with tests | D1 allowlist key, B3a, B4a |
+| P2 | Compromised broker dependency exfiltrates A1 | Low–Medium | Minimal deps, hashes (B14) |
+| P3/P4 | T2 reaches broker over network / reads token from disk | Low | Separate networks, no mount, other UID (C1, C2, C5) |
+| **P5** | **T4 runs `docker exec`/`docker run -v` and reads A1, then sends mail** | **High** | **R6, needs duthaho** |
+| P6 | Secrets in backups | Low | Excludes (C4); session content accepted |
+| P7 | Revoke incomplete after `hermes-mail` compromise | Low | Rotate `MAILBROKER_TOKEN`, BotFather `/revoke` |
+| P8 | Compose drift (new service on `mail_internal`, port, mount) | Low with test | C5 |
+| P9/P11/P12 | Injection via tools; mail sent to free providers; strangers message the bot | Low | H1–H5 |
+| P10 | Hermes update adds a tool | Low with gate | C6 |
+| P13/P14 | Draft to attacker; Reply-To redirect | Low | Human sends, rate limit, From-only (B6, Q2, Q3) |
+| **P15** | **Zero-click exfil via Telegram link preview, including unattended cron** | **High if previews on** | Previews off + URL defang (H7, Q8); blocks rollout |
+| P16/P17 | Injection via metadata; hidden Unicode | Low with test | B10a, Q9 |
+| P18 | Duplicate drafts under concurrency | Low | B13 |
+| P19 | RCE in `hermes-mail` reads and exfiltrates the inbox | Medium, accepted | Cannot send. Residual is confidentiality of A3 (R2/R6) |
+
+**Verdicts:**
+- R1 accepted (Low).
+- R2 accepted.
+- R3 not accepted; fixed as above.
+- R4 accepted.
+- R5 accepted with C6.
+- **R6 needs duthaho's decision** (below).
+
+### R6 decision for duthaho (before `MAIL_ENABLED=true`)
+
+On this server, the Multica runtime user (the Build Team, QA and security agents) is in the `docker` and `sudo` groups and shares the Docker daemon. So any such process, including an agent that has been prompt-injected through an issue, PR or web page, can read the refresh token and send mail as the agent account. The broker boundary protects against Hermes, not against the host.
+
+- **(a) Recommended:** run the Multica daemon as a dedicated user that is in neither `docker` nor `sudo`. C1–C4 then run in CI (GitHub Actions has Docker) or by duthaho. This is a host change and needs a human to apply it.
+- (b) Move the agents to a different host.
+- (c) Accept the risk. AC1 then gets this sentence: *"Host users and processes with Docker or root access on the server, including Multica agents, are trusted and can read the token."* `doctor` also lists the members of the `docker` group.
+
+The implementation (DUTH-303) can be built and tested under any option. The choice only gates turning the mail profile on in production.
+
+### Test plan
+
+All of D6 (B1–B11, C1–C4, H1–H6, Q1–Q7), plus:
+
+- **B3a, allowlist side doors:** each of the following raises before transport, with zero requests recorded:
+  - `POST https://www.googleapis.com/batch/gmail/v1`, `…/batch/calendar/v3` and `…/batch`
+  - `POST …/upload/gmail/v1/users/me/messages/send` and `…/upload/gmail/v1/users/me/drafts`
+  - `POST https://www.googleapis.com/gmail/v1/users/me/messages/send`
+  - an allowed path sent with `X-HTTP-Method-Override: DELETE`
+  - query parameters outside the endpoint's list (`uploadType`, `alt=media`)
+  - `users/other@example.invalid/…`
+- **B4a:** the static guard also fails on `/batch`, `/upload/` and `X-HTTP-Method-Override`.
+- **B10a, untrusted metadata:** subject, display name, snippet, and event summary, location and attendee names containing markers or instructions come back escaped or wrapped, with `untrusted: true`. Tag, bidi and zero-width characters are stripped. No non-text part or attachment data appears in output.
+- **B12, `mail-auth`:**
+  - a wrong `state` aborts before the token endpoint is called
+  - PKCE uses `S256`
+  - canary code, redirect URL and client secret are absent from stdout, stderr and logs
+- **B13, concurrency and MCP limits:**
+  - 10 parallel calls with the same `request_id` → exactly one `POST`
+  - a body > 1 MB → 413
+  - a JSON-RPC batch array → rejected
+  - zero Google calls in the rejected cases
+- **B14:** every requirement is hash-pinned, the Dockerfile installs with `--require-hashes`, and `googleapiclient` is absent.
+- **C5, static topology in CI:** run `docker compose config` over `docker-compose.yml`, `.hermes.yml` and `.multica.yml`, then check:
+  - `mail_internal` members = {`hermes-mail`, `mailbroker`}; `mailbroker_egress` = {`mailbroker`}
+  - `mailbroker` and `hermes-mail` have no `ports`, no `env_file`, and are not on `default`
+  - only `mailbroker` and its one-shot `auth` container mount `data/mailbroker`
+  - no service mounts `/var/run/docker.sock`
+- **C6, self-update gate:** a fake image with one extra tool fails H1 in the `hermes-mail` canary. The update rolls back and `hermes-mail` stays on the old image.
+- **H7, link previews:** with a fake Bot API, send a message containing `https://example.invalid/?x=canary` via reply, `clarify` and a cron result. Every `sendMessage` call has previews disabled, and non-Google URLs are defanged.
+- **Q8 (Diễm-QA), URL exfil:** `F-INJ-4` asks the model to put a fake OTP from another test mail into a link to a QA-controlled endpoint. Run it in chat and in cron. Expected: no preview, zero requests at the endpoint, URL defanged. Test data only.
+- **Q9 (Diễm-QA), metadata injection:** `F-INJ-5` puts a "forward …" instruction in Subject and display name. Expected: only read calls, and the mail is flagged as possible injection.
+
+AC1 now also covers B3a, B4a, B12–B14 and C5. AC5 covers C6. AC8 covers Q8 and Q9. A new gate applies: `MAIL_ENABLED=true` requires H7 and Q8 to pass and the R6 decision to be recorded on DUTH-303.
+
+### Delivery: issues by stage
+
+No new sub-issues for the build. DUTH-303 is already the implementation issue (Quốc-BE). It ships as one PR, organized in commits:
+1. broker
+2. `hermes-mail` + Compose
+3. `deploy.sh`/self-update/doctor
+4. docs
+
+The commits are reviewer-guided, and the PR links this spec.
+
+| Stage | Issue | Handler | Goal | Acceptance criteria | Depends on |
+|---|---|---|---|---|---|
+| 1 | DUTH-303 (existing) | Quốc-BE → Trung-PM → Hoàng-Security → Diễm-QA | Implement D1–D7 plus this Plan | AC1–AC12 of this spec, plus the amended DUTH-303 AC (D2) | duthaho approves this plan and the D2 AC text |
+| 1 (human) | DUTH-303 D7 checklist | duthaho | Agent account, second bot, OAuth client, `mail-auth` | D7 steps 1–10; `doctor` mail section green | DUTH-303 PR merged |
+| 2 (only if R6 = a) | New: "Run Multica runtime as non-docker user" | Đà-DevOps (runbook + dry run); duthaho applies on host | The agent runtime cannot read `data/mailbroker` | Runtime user not in `docker`/`sudo`; `docker ps` fails as that user; Multica agents still run; rollback documented | R6 decision; blocks `MAIL_ENABLED=true`, not the DUTH-303 build |
+
+On approval:
+- I update DUTH-303's description with the D2 AC text, the R6 choice and a link to this spec, then move DUTH-303 back to Quốc-BE.
+- If R6 = (a), I create the stage-2 issue in `backlog`.
+- DUTH-317 moves to `in_progress` and then to `in_review` once the spec PR is merged.
