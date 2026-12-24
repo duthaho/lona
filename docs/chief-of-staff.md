@@ -129,3 +129,6 @@ Implementation contracts were checked against the installed
 `hermes cron create --help`, `approval.tool_policy.evaluate_tool_policy` and
 `cron.scheduler._is_cron_silence_response`.
 See [DUTH-302 verification](verification/DUTH-302.md) for evidence and live checks.
+
+For a separate, model-free weekly Ops summary of usage counters, subscription
+quota availability and run failures, see [Hermes usage digest](hermes-usage.md).
