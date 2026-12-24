@@ -69,7 +69,8 @@ pushes, GitHub PR writes (create/comment/review/close/edit/reopen/ready/lock/
 unlock/update-branch/merge), issue writes (including delete/transfer/pin/develop),
 repository create/delete/edit/fork/rename/archive/unarchive/sync/deploy-key writes,
 workflow run/enable/disable, gist create/edit/delete/rename, and all release and
-secret subcommands. Category write rules cover inherited flags before the verb
+secret subcommands. Label create/edit/delete/clone, variable set/delete and
+run rerun/cancel/delete also have deny floors. Category write rules cover inherited flags before the verb
 as well as global flags before the category. `gh api` POST/PUT/PATCH/DELETE
 (`-X` or `--method`) also remain denied.
 
@@ -79,12 +80,19 @@ Curl denies include POST requests, data arguments, `--json`, `--form` (including
 GitHub fields (`-f`, `-F`, `--field`, `--raw-field`) and `--input` are also
 denied because they imply POST without an explicit method. This deliberately
 blocks some read-only uses too: e.g. `gh api -X GET -f ...`, wget with an explicit
-GET method, release/secret list, and curl short options beginning with `-d`.
+GET method, release/secret list, and curl short options containing `d`/`f`/`t`.
 Hermes command globs are case-insensitive, so curl `-f` and `-t` are also denied
 by the upload floors for `-F`/`-T`. Normal git status/diff, GitHub API reads
 without fields, PR/issue/repo views, curl HEAD and wget spider remain allowed.
-Short curl options and gh API `-f`/`-F` are matched at argument boundaries:
-first option and later options are both covered, while URLs such as
+Short curl options and gh API `-f`/`-F` are matched at argument boundaries.
+Curl recognizes `d`/`F`/`T` and `X POST` after zero, one or two short flags
+within a token (including digit/progress-bar flags). Tokens starting with four
+short-option characters are denied entirely, covering `-sSLd`, `-sXPOST` and
+arbitrarily longer bundles without an unbounded glob scanning into a URL.
+This deliberately denies a harmless bundle such as `-sSLI`; split it into
+shorter tokens to make a read request. Long options start with `--` and are
+unaffected by this bundle-length floor. First options and later options are
+both covered, while URLs such as
 `https://example.invalid/admin-dashboard` and `repos/owner/my-files` are not
 blocked for merely containing `-d` or `-f`. Existing runtime deny entries are
 still preserved by migration, including an older overly broad rule if one
@@ -121,7 +129,13 @@ The outbound probe uses the pinned image, a read-only template mount, an
 unprivileged disposable home, no network and no credentials. It checks policy
 parity for all eleven configs, calls the real `approvals test` handler for the
 full command/tool matrix in fresh smart/off processes, and invokes the actual
-CLI for each required operation. It verifies deny beats permanent grants,
+CLI for each required operation. `tests/hermes_outbound_cases.json` also defines
+a generated curl matrix: every combination of one to three `s`/`S`/`L` prefix
+flags, additional digit/progress-bar prefixes, four outbound options, grouped
+and separated flags, attached/separated arguments, and options before/after the
+URL. Read cases use the same flag combinations with URLs containing `d`, `F`,
+`T` and `XPOST`, including dash-prefixed substrings. This tests both bypasses
+and false positives. It verifies deny beats permanent grants,
 GitHub-write tools ask, and ordinary reads remain allowed. All shell commands
 in the fixture are strings passed to dry-run evaluators; none are executed.
 It finishes with `hermes config check`. No new secrets or environment variables

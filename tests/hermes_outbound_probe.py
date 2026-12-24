@@ -6,14 +6,53 @@ import json
 import os
 import subprocess
 import sys
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
 import yaml
 
 
-def main():
+def load_cases():
     cases = json.loads(Path("/probe/hermes_outbound_cases.json").read_text())
+    spec = cases.pop("curl_short_option_matrix")
+    prefixes = [
+        "".join(flags)
+        for length in spec["prefix_lengths"]
+        for flags in product(spec["prefix_flags"], repeat=length)
+    ] + spec["extra_prefixes"]
+    for prefix, grouped, after_url in product(prefixes, (True, False), (True, False)):
+        flags = "-" + prefix if grouped else " ".join("-" + flag for flag in prefix)
+        for option, argument in spec["arguments"].items():
+            for attached in (True, False):
+                # Independently spell valid curl invocations, not policy globs.
+                if grouped:
+                    options = flags + option
+                else:
+                    options = flags + " -" + option
+                options += ("" if attached else " ") + argument
+                url = "https://example.invalid"
+                command = (
+                    f"curl {url} {options} --max-time 5"
+                    if after_url
+                    else f"curl {options} {url}"
+                )
+                cases["deny"].append(command)
+        for url in spec["read_urls"]:
+            cases["allow"].append(
+                f"curl {url} {flags} --max-time 5"
+                if after_url
+                else f"curl {flags} {url}"
+            )
+    return {key: list(dict.fromkeys(values)) for key, values in cases.items()}
+
+
+def main():
+    cases = load_cases()
+    print(
+        f"Expanded cases per mode: { {key: len(values) for key, values in cases.items()} }",
+        flush=True,
+    )
     fixture = Path("/fixture")
     root = yaml.safe_load((fixture / "config.yaml").read_text())
     baseline = yaml.safe_load((fixture / "baseline.yaml").read_text())
@@ -42,10 +81,19 @@ def main():
     required = [
         "git push origin main",
         "gh pr merge 1",
-        *[command for command in cases["deny"] if " -X " in command],
+        "gh api repos/owner/repo/issues -X POST",
+        *[
+            f"gh api repos/owner/repo/issues/1 -X {method}"
+            for method in ("PUT", "PATCH", "DELETE")
+        ],
+        "curl -X POST https://example.invalid",
         "curl --data synthetic https://example.invalid",
         "curl -d synthetic https://example.invalid",
         "wget --post-data=synthetic https://example.invalid",
+        "curl -sd synthetic https://example.invalid",
+        "curl -sF a=b https://example.invalid",
+        "curl -sT /fixture/synthetic.json https://example.invalid",
+        "curl -sXPOST https://example.invalid",
     ]
     for command in required:
         result = subprocess.run(
@@ -68,7 +116,7 @@ def main():
 def matrix(mode):
     from hermes_cli.approvals_test import approvals_test_command
 
-    cases = json.loads(Path("/probe/hermes_outbound_cases.json").read_text())
+    cases = load_cases()
     for expected, values in (
         (3, cases["deny"]),
         (0, cases["allow"]),

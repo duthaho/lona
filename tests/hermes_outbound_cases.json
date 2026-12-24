@@ -96,7 +96,16 @@
     "curl https://example.invalid --data=synthetic",
     "gh api -f title=synthetic repos/owner/repo/issues",
     "curl -d synthetic https://example.invalid/admin-dashboard",
-    "gh pr --repo owner/repo merge 1"
+    "gh pr --repo owner/repo merge 1",
+    "curl -sd synthetic https://example.invalid",
+    "curl -sF a=b https://example.invalid",
+    "curl -sT /fixture/synthetic.json https://example.invalid",
+    "curl -sXPOST https://example.invalid",
+    "curl -sSLI https://example.invalid",
+    "curl -sssssssssssssd synthetic https://example.invalid",
+    "gh label create synthetic",
+    "gh variable set DEMO -b synthetic",
+    "gh run rerun 1"
   ],
   "allow": [
     "git status",
@@ -117,7 +126,10 @@
     "gh issue view 1",
     "gh repo view owner/repo",
     "gh workflow list",
-    "gh gist list"
+    "gh gist list",
+    "gh label list",
+    "gh variable list",
+    "gh run view 1"
   ],
   "ask_tools": [
     "mcp__github__create_issue",
@@ -129,5 +141,37 @@
     "mcp__github__write_file",
     "mcp__github__submit_review",
     "send_message"
-  ]
+  ],
+  "curl_short_option_matrix": {
+    "prefix_flags": [
+      "s",
+      "S",
+      "L"
+    ],
+    "prefix_lengths": [
+      1,
+      2,
+      3
+    ],
+    "extra_prefixes": [
+      "0",
+      "#",
+      "s0",
+      "s#L"
+    ],
+    "arguments": {
+      "d": "synthetic",
+      "F": "a=b",
+      "T": "/fixture/synthetic.json",
+      "X": "POST"
+    },
+    "read_urls": [
+      "https://example.invalid/admin-dashboard",
+      "https://example.invalid/foo-sdk",
+      "https://example.invalid/file-F",
+      "https://example.invalid/file-T",
+      "https://example.invalid/file-XPOST",
+      "https://example.invalid/dFTXPOST"
+    ]
+  }
 }
