@@ -73,11 +73,41 @@ approvals:
     - 'git reset --hard*'
     - 'git clean *'
     - 'git push *--force*'
+    # Shell command floors apply before yolo/off and permanent allowlists.
+    - 'git *push*'
+    - 'gh *pr merge*'
+    - 'gh *api *-X*POST*'
+    - 'gh *api *-X*PUT*'
+    - 'gh *api *-X*PATCH*'
+    - 'gh *api *-X*DELETE*'
+    - 'gh *api *--method*POST*'
+    - 'gh *api *--method*PUT*'
+    - 'gh *api *--method*PATCH*'
+    - 'gh *api *--method*DELETE*'
+    # gh fields/input imply POST when no method is supplied.
+    - 'gh *api *-f*'
+    - 'gh *api *-F*'
+    - 'gh *api *--field*'
+    - 'gh *api *--raw-field*'
+    - 'gh *api *--input*'
+    - 'curl *-X*POST*'
+    - 'curl *--request*POST*'
+    - 'curl *--data*'
+    - 'curl *-d*'
+    - 'wget *--post*'
   tools:
     '*send*': ask
     '*post*': ask
     '*push*': ask
     '*email*': ask
+    '*github*create*': ask
+    '*github*update*': ask
+    '*github*delete*': ask
+    '*github*merge*': ask
+    '*github*add*': ask
+    '*github*remove*': ask
+    '*github*write*': ask
+    '*github*submit*': ask
 tools:
   tool_search: auto
 display:
