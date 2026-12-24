@@ -68,6 +68,63 @@ class BaselineTest(unittest.TestCase):
             self.assertEqual(result["fallback_providers"], chain)
             self.assertNotIn("fallback_model", result)
 
+    def test_existing_baseline_gains_outbound_floors_without_relaxing_denies(self):
+        config = {
+            "approvals": {
+                "mode": "manual",
+                "deny": ["owner-block", "git *push*", "curl *-d*", "gh *api *-f*"],
+                "tools": {
+                    "*github*merge*": "deny",
+                    "mcp__github__create_issue": "allow",
+                },
+            },
+            "command_allowlist": ["git push origin main"],
+        }
+        result = migrate(config, self.baseline)
+        self.assertEqual(result["approvals"]["mode"], "manual")
+        self.assertEqual(result["approvals"]["tools"]["*github*merge*"], "deny")
+        self.assertEqual(result["approvals"]["tools"]["*github*create*"], "ask")
+        self.assertIn("owner-block", result["approvals"]["deny"])
+        # Narrower new templates must not remove an operator's existing deny.
+        self.assertIn("curl *-d*", result["approvals"]["deny"])
+        self.assertIn("gh *api *-f*", result["approvals"]["deny"])
+        self.assertIn("git *push*", result["approvals"]["deny"])
+        self.assertIn("curl *--data*", result["approvals"]["deny"])
+        self.assertIn("wget *--post*", result["approvals"]["deny"])
+        self.assertEqual(result["approvals"]["deny"].count("git *push*"), 1)
+        self.assertEqual(result, migrate(result, self.baseline))
+
+    def test_cli_migrates_root_and_every_existing_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            paths = [home / "config.yaml"] + [
+                home / "profiles" / path.parent.name / "config.yaml"
+                for path in (ROOT / "config/hermes/profiles").glob("*/config.yaml")
+            ]
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("approvals: {mode: manual, deny: [owner-block]}\n")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/hermes_baseline.py"),
+                    "--home",
+                    str(home),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"{len(paths)} config(s) migrated", result.stdout)
+            for path in paths:
+                approvals = yaml.safe_load(path.read_text())["approvals"]
+                self.assertEqual(approvals["mode"], "manual")
+                self.assertIn("owner-block", approvals["deny"])
+                self.assertTrue(
+                    set(self.baseline["approvals"]["deny"]) <= set(approvals["deny"])
+                )
+
     def test_invalid_policy_types_are_rejected(self):
         for config in [
             {"command_allowlist": "rm"},
