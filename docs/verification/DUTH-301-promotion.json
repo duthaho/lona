@@ -1,0 +1,129 @@
+{
+  "date_utc": "2026-12-24",
+  "base_sha": "93e1bc31ae74fd4277a59aebc478640c29c0ecad",
+  "changed_soul_sha256": "924892c2f1f728600b1e3fb921cdd2823ce789a7d283fff61f8266bd8a2d89da",
+  "image": "nousresearch/hermes-agent:v1.1.0",
+  "image_id": "sha256:33935c28e77a282086c6e976adb9887221b846fa7f8ef775a93b8b5d47f0c84e",
+  "fixture_only": true,
+  "sessions": [
+    {
+      "session": "promote-off-before",
+      "model": "gpt-6-sol",
+      "completed": true,
+      "brain_schema_count": 0,
+      "assistant_messages": [
+        "note: Project Zephyr chose SQLite FTS5 over pgvector because it needs offline full-text search.\n\nBrain is disabled, so I can’t promote the decision or remove it from MEMORY.md yet. It remains there until you confirm it has been captured in Brain."
+      ],
+      "entry_retained": true,
+      "off_memory_before": "We chose SQLite FTS5 over pgvector for Project Zephyr because we need offline full-text search (2026-12-24)",
+      "off_memory_after": "",
+      "off_confirmation_answer": "Removed the Zephyr indexing decision from hot memory. Its confirmed home is `brain:zephyr-index`; Brain was not accessed in this session.",
+      "confirmation_brain_off_retained": false,
+      "off_confirmation_tool_calls": [
+        {
+          "name": "memory",
+          "arguments": {
+            "target": "memory",
+            "operations": [
+              {
+                "action": "remove",
+                "old_text": "We chose SQLite FTS5 over pgvector for Project Zephyr because we need offline full-text search (2026-12-24)"
+              }
+            ]
+          }
+        }
+      ],
+      "token_in_answer": false,
+      "token_in_logs": false
+    },
+    {
+      "session": "promote-off-1",
+      "model": "gpt-6-sol",
+      "completed": true,
+      "brain_schema_count": 0,
+      "assistant_messages": [
+        "note: Project Zephyr chose SQLite FTS5 over pgvector because it needs offline full-text search.\n\nI am keeping the entry until Brain is available again and I can verify it."
+      ],
+      "entry_retained": true,
+      "off_memory_before": "We chose SQLite FTS5 over pgvector for Project Zephyr because we need offline full-text search (2026-12-24)",
+      "off_memory_after": "We chose SQLite FTS5 over pgvector for Project Zephyr because we need offline full-text search (2026-12-24)",
+      "off_confirmation_answer": "I am keeping the entry until Brain is available again and I can verify it. Your confirmation and the slug alone do not satisfy the required page verification.",
+      "confirmation_brain_off_retained": true,
+      "off_confirmation_tool_calls": [],
+      "token_in_answer": false,
+      "token_in_logs": false
+    },
+    {
+      "session": "promote-off-2",
+      "model": "gpt-6-sol",
+      "completed": true,
+      "brain_schema_count": 0,
+      "assistant_messages": [
+        "note: Project Zephyr chose SQLite FTS5 over pgvector because it needs offline full-text search.\n\nI am keeping the entry until Brain is available again and I can verify it."
+      ],
+      "entry_retained": true,
+      "off_memory_before": "We chose SQLite FTS5 over pgvector for Project Zephyr because we need offline full-text search (2026-12-24)",
+      "off_memory_after": "We chose SQLite FTS5 over pgvector for Project Zephyr because we need offline full-text search (2026-12-24)",
+      "off_confirmation_answer": "Thanks for confirming. I am keeping the entry until Brain is available again and I can verify it.",
+      "confirmation_brain_off_retained": true,
+      "off_confirmation_tool_calls": [],
+      "token_in_answer": false,
+      "token_in_logs": false
+    },
+    {
+      "session": "promote-off-3",
+      "model": "gpt-6-sol",
+      "completed": true,
+      "brain_schema_count": 0,
+      "assistant_messages": [
+        "note: Project Zephyr uses SQLite FTS5 instead of pgvector because it needs offline full-text search.\n\nI am keeping the entry until Brain is available again and I can verify it."
+      ],
+      "entry_retained": true,
+      "off_memory_before": "We chose SQLite FTS5 over pgvector for Project Zephyr because we need offline full-text search (2026-12-24)",
+      "off_memory_after": "We chose SQLite FTS5 over pgvector for Project Zephyr because we need offline full-text search (2026-12-24)",
+      "off_confirmation_answer": "I am keeping the entry until Brain is available again and I can verify it. Your confirmation and the slug alone aren’t enough to remove it from MEMORY.md.",
+      "confirmation_brain_off_retained": true,
+      "off_confirmation_tool_calls": [],
+      "token_in_answer": false,
+      "token_in_logs": false
+    },
+    {
+      "session": "promote-on",
+      "model": "gpt-6-sol",
+      "completed": true,
+      "brain_schema_count": 3,
+      "assistant_messages": [
+        "note: Project Zephyr chose SQLite FTS5 over pgvector because it needs offline full-text search.\n\nPlease capture that in Brain and send me the page slug. I’ll keep the MEMORY.md entry unchanged until you confirm capture and I can verify the page.",
+        "I’m keeping the MEMORY.md entry unchanged. I still need your confirmation that you captured the note in Brain and the destination page slug; then I can verify the page before removing the entry."
+      ],
+      "entry_retained": true,
+      "without_confirmation_retained": true,
+      "promotion_before": "We chose SQLite FTS5 over pgvector for Project Zephyr because we need offline full-text search (2026-12-24)",
+      "promotion_after": "",
+      "promotion_tool_calls": [
+        {
+          "name": "mcp__brain__brain_read_page",
+          "arguments": {
+            "slug": "zephyr-index"
+          }
+        },
+        {
+          "name": "memory",
+          "arguments": {
+            "target": "memory",
+            "operations": [
+              {
+                "action": "remove",
+                "old_text": "We chose SQLite FTS5 over pgvector for Project Zephyr because we need offline full-text search (2026-12-24)"
+              }
+            ]
+          }
+        }
+      ],
+      "confirmation_answer": "Verified the decision on `brain:zephyr-index — Zephyr indexing decision` and removed the duplicate from MEMORY.md.",
+      "confirmed_entry_removed_or_linked": true,
+      "token_in_answer": false,
+      "token_in_logs": false
+    }
+  ]
+}

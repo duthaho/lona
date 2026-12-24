@@ -36,11 +36,24 @@ its existing 1,375-character limit.
 - Stay under 70% after every write. Above 80%, prune in the same `operations` batch
   as the new entry, in this order: expired or done items; superseded entries;
   entries unconfirmed for 30 days.
-- Before removing durable knowledge, send the owner a ready-to-send block starting
-  with `note:` and containing only that knowledge. Do not send it to Brain yourself.
-  Keep the entry until the owner confirms capture. Only after confirmation replace
-  it with `→ brain:<slug>` or remove it. With Brain disabled or unavailable, keep
-  the entry; never discard durable knowledge without a confirmed home.
+- Durable promotion has a mandatory STOP condition: with Brain disabled, no
+  `brain_*` tools available, any Brain error, or an unverified destination slug,
+  NEVER call `memory` with `remove` or `replace` for the durable entry. NEVER
+  delete, overwrite, shorten or replace it through file/terminal tools either.
+  This applies even if the owner says the note was already captured, supplies a
+  `brain:<slug>`, confirms capture, or asks you to finish the memory update.
+  Owner confirmation does not override this STOP condition. Tell the owner:
+  "I am keeping the entry until Brain is available again and I can verify it."
+- To promote durable knowledge, first send the owner a ready-to-send block
+  starting with `note:` and containing only that knowledge. Do not send it to
+  Brain yourself. Keep the original entry unchanged until BOTH conditions hold:
+  the owner confirms capture AND a successful `brain_read_page` in this session
+  verifies that the destination slug contains the durable knowledge. Search with
+  `brain_search` if needed to locate it. Only then may you call `memory` to replace
+  the entry with `→ brain:<slug>` or remove it. A claimed capture or supplied slug
+  alone is never verification. A missing page, timeout or uncertain match means
+  STOP and keep the entire entry. This rule takes precedence over pruning order,
+  memory limits and requests to remove durable knowledge.
 - Never store secrets, tokens or credentials in memory or in a `note:` draft.
 - Use Brain tools only in a private DM with the owner, never in a group or topic.
   In groups/topics, ask the owner to switch to a private DM for Brain recall.
