@@ -108,7 +108,8 @@ mcp_servers:
   `GROWTH_BRAIN_MCP_INTERNAL_HOST` (default empty = current behaviour; deploy sets
   `brain` when enabled). When set, the gate additionally accepts exactly
   `<internal_host>:8771` (container port, independent of
-  `GROWTH_BRAIN_MCP_PORT`), and Origin, if present, must be `http://<that>`.
+  `GROWTH_BRAIN_MCP_PORT`), and every request with an Origin header is rejected (the stricter approved
+  threat-model condition).
   The value must match `^[a-z][a-z0-9-]{0,62}$`; no wildcard.
 - Rate limit stays the existing global 60 requests/minute. Hermes and the owner's
   other clients share it. 429 is handled as "Brain busy" (D6). A per-client bucket

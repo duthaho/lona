@@ -114,6 +114,15 @@ profiles keep their free chain. Growth Brain reads only the OpenRouter routing
 entries (or its explicit `GROWTH_BRAIN_MODEL_<KIND>` overrides), never the Codex
 primary. Keep any overrides on free models if you want zero per-token spend.
 
+Hermes can separately read that redacted Brain wiki using its dedicated MCP
+credential (`./deploy.sh hermes brain-token --client hermes`). This is independent
+of Codex OAuth and the OpenRouter ingest/distillation path: no new model provider
+or paid API is added. Its file-only credential is excluded from manual/pre-update
+backups and must be re-provisioned after restore. See the
+[Brain recall guide](../apps/brain/README.md#hermes-recall-and-hot-memory-duth-301)
+for the pending dashboard serialization fix, single-owner gating, cron monitoring
+and the memory promotion policy.
+
 **Fallback privacy (R2):** on quota/auth/provider failure, chat content is sent
 to the configured OpenRouter free providers. They may log it or use it for
 training. Hermes handles fallback and recovery. A quota failure with reset

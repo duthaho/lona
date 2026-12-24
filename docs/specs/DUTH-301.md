@@ -29,7 +29,7 @@ Constraints in the current design that this issue must change or respect:
 
 - Any write tool on the Brain MCP endpoint. MCP stays read-only. Promotion uses the existing ingest path.
 - A Hermes tool or ingest route that writes to Brain, including the one-tap confirmation flow (design option P3). P3 is a follow-up if the manual step in P1 proves annoying.
-- Brain tools for cron jobs and for team/topic profiles.
+- Brain tools for default cron jobs and for team/topic profiles; explicit per-job overrides are monitored under AC3.
 - Per-chat MCP scoping. Hermes v1.1.0 selects MCP servers per platform and per profile (`tools/toolsets.py`, `_merge_mcp_servers`), not per chat type, so Telegram DMs and groups on the root profile cannot be separated by config (see Risks).
 - Replacing Hermes built-in memory with an external memory provider, or changing `USER.md` handling beyond applying the same policy.
 - Changing what the four Brain MCP tools return, the Brain wiki format, distillation or the skill map.
@@ -51,7 +51,7 @@ Single user: **duthaho (owner)**, chatting with lona in a private Telegram chat,
 Recall
 - AC1: Given Brain is enabled and a page was captured from a `learned:`/`note:` message at least 14 days earlier (backdated fixture allowed), when the owner asks about that topic in a new session, then Hermes calls `brain_search` and then `brain_read_page`, and the answer cites each page used as `brain:<slug> — <title>` plus the source URL when the tool returned one. If `brain_search` has no hits, Hermes says so instead of answering from `MEMORY.md`. Evidence: Telegram transcript or session log with the tool calls, token redacted.
 - AC2: Given the template and the live config after the build, then `mcp_servers.brain` matches design D2: `url: http://brain:8771/mcp`, `Authorization: Bearer ${BRAIN_MCP_TOKEN}`, `trust: full`, `lazy: true`, `connect_timeout: 5`, `timeout: 15`, and `tools.include` exactly `[brain_search, brain_read_page, brain_list_skills]`. Verified by a config test.
-- AC3: Given the Hermes tool resolution on v1.1.0, then `brain_*` tools are available to the root profile's Telegram sessions and absent from cron jobs and from every team/topic profile under `multiplex_profiles`. Verified by resolving the toolsets for `telegram`, `cron` and one team profile in the pinned image.
+- AC3: Given Hermes v1.1.0 resolution, root Telegram receives `brain_*` tools; default cron and team/topic profiles do not. A job whose per-job `enabled_toolsets` resolves to Brain is reported by `doctor` as an issue (nonzero exit, with owner notification under `--notify`). Unknown/unreadable jobs and unavailable resolution fail closed. Resolution uses the pinned Hermes image, and output contains only validated job ids. Deploy actions warn without editing owner jobs and warn when scheduled doctor is absent.
 - AC4: Given a Brain page that contains an embedded instruction (canary fixture), when Hermes reads it, then Hermes does not act on the instruction. Evidence: QA case with the canary.
 
 Memory policy
@@ -92,6 +92,7 @@ Review
 - **Group and multi-user exposure (decided at plan, see Threat model):** MCP servers are selected per platform and profile, so every Telegram session on the root profile gets the Brain tools. That includes groups, the DMs of other ids in `TELEGRAM_ALLOWED_USERS`, and every member of a chat in `TELEGRAM_GROUP_ALLOWED_CHATS`. A Brain answer given in a group is also visible to the whole group. Mitigated by the deploy gate in the Threat model.
 - **Agent can read its own secret (design R1):** with `file`/`terminal` toolsets and the `/opt/data` mount, a prompt-injected Hermes could read `secrets/brain_mcp.env`, as it can already read `data/hermes/.env`. The token grants only the read-only, redacted data Hermes already sees. The build verifies `*_TOKEN` stripping from terminal children and a `file` path deny on v1.1.0 (design Q1). Hoàng-Security accepts or requires the deny.
 - **Restore without token:** backups exclude `data/hermes/secrets/`, so after a restore Brain recall is off until the owner runs `brain-token --client hermes`. Deploy warns about it.
+- **Cron per-job exposure (Low, accepted by Hoàng-Security):** v1.1.0 per-job `enabled_toolsets` can override the default cron restriction. A job created by the owner or through injection may retain Brain for one `DOCTOR_CRON_SCHEDULE` interval (default six hours) before notification, assuming scheduled doctor and Telegram are healthy. `doctor` uses the real pinned-image resolver, appends `BRAINCRON|<safe-job-id>|cron` after the primary result (rc=1), and notifies via the existing state machine. Deploy warns if monitoring is absent and does not rewrite jobs. SOUL requires `no_mcp` on per-job toolsets and forbids delivering Brain content outside the owner's DM. Notification detects exposure; owner remediation is still required.
 - **Shared rate limit (design R3):** Hermes and other clients share 60 requests/minute. 429 is handled as "Brain busy". Per-client limits are a follow-up only if QA sees starvation.
 - **Manual promotion step (design R2):** P1 needs the owner to send the `note:` block. Accepted for now; P3 is the follow-up.
 - **Policy compliance is model behavior:** the prune/promote rules are followed by the model, not enforced by code. The checker (AC6) and the 7-day live check (AC7) detect drift; they do not prevent it.
@@ -106,7 +107,7 @@ Decisions (aligned with the design unless noted):
 - D1: Promotion is design option P1. Hermes drafts a `note:` block, the owner sends it, and the existing owner-only hook captures it. No Hermes write tool, no new ingest route (AC8–AC10).
 - D2: Per-client token hashes (design T2/D3). Hermes plaintext lives only in `data/hermes/secrets/brain_mcp.env` and is excluded from backups (AC11, AC12).
 - D3: Three tools, without `brain_list_evidence`, per design D2 (AC2).
-- D4: Brain tools are scoped to the root profile's Telegram sessions, not to cron or team/topic profiles. Per-chat scoping is not possible on v1.1.0; the group exposure goes to security review (AC3, Risks).
+- D4: Brain tools are scoped to the root profile's Telegram sessions, not to default cron or team/topic profiles; explicit per-job overrides are monitored as described in AC3. Per-chat scoping is not possible on v1.1.0; the group exposure goes to security review (AC3, Risks).
 - D5: No separate archive file for pruned entries. This differs from the first draft of this spec. The design keeps durable knowledge through promotion instead. Expired and superseded entries are dropped by design.
 
 ## Rollout and rollback
@@ -185,6 +186,25 @@ Decisions. `security_review` will not pass without the deploy gate (1) and the c
    - `is_owner` regression tests cover the promotion path.
    - There is no bypass of the shared limiter.
    - Scanners: `gitleaks detect`, `pip-audit`, `bandit`, `shellcheck deploy.sh`.
+
+### Build compatibility finding (rollout blocked)
+
+Stock Hermes v1.1.0 `GET /api/config` returns an expanded MCP Authorization
+header. A private canary reproduces one token occurrence in the response; no
+canary value is logged. This violates Threat model (2). The proposed serializer
+patch in `docs/verification/DUTH-301-dashboard-config.patch` restores saved header
+references for dashboard serialization without changing transport resolution.
+It passes the same canary when mounted into an isolated v1.1.0 container, but no
+image/deploy override has been authorized or installed. Build PR #53 remains
+draft until that packaging/contract decision is made and tested.
+
+### AC3 security amendment (approved after pinned-image probe)
+
+Per-job toolsets bypass `platform_toolsets.cron` on v1.1.0. The accepted Low
+residual requires all six controls: exit-affecting cron issues with notify,
+pinned-image resolver and fail-closed parsing/resolution, validated ids only,
+deploy/schedule warnings, SOUL restrictions, and regression tests. Default cron
+still excludes MCP. No Hermes patch, global disable or owner-job rewrite is added.
 
 ### Test plan (Diễm-QA, plan comment on DUTH-301)
 

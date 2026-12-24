@@ -1,0 +1,92 @@
+# DUTH-301 implementation evidence
+
+2026-12-24 UTC; application and verification code `af90e2f` on PR #53, based on
+`main` `4176725`. All fixtures were private; no production database, provider or
+Telegram account was used. Container state and the run-specific Brain image were
+removed after the smoke test.
+
+## Outcome and blocker
+
+Brain named credentials/Host controls, Hermes wiring and deploy gate, cron
+monitoring/notifications, memory policy/checker and operational docs are
+implemented. The stock pinned Hermes dashboard config response still violates
+the mandatory token non-disclosure condition. PR remains draft; no rollout or
+code-review handoff is claimed.
+
+`tests/hermes_brain_runtime_probe.py` now calls the actual native dashboard
+`get_config` handler with an ephemeral canary. Stock v1.1.0 returns exactly one
+canary occurrence. Both `${BRAIN_MCP_TOKEN}` and the supported `${env:...}` form
+were tested; changing reference spelling does not solve the serialization defect.
+Only occurrence counts are printed.
+
+`DUTH-301-dashboard-config.patch` proposes returning saved MCP header references
+from that handler. With just the candidate file mounted read-only over the native
+module in an isolated container, the complete probe exits 0 and dashboard count
+becomes 0. The transport still resolves the correct credential. The patch is a
+review artifact, not an automatically installed change. Phương-CTO/Đà-DevOps must
+choose and authorize image packaging while retaining the v1.1.0 base contract.
+
+## Executed checks
+
+| Command | Actual result |
+| --- | --- |
+| `TMPDIR="$(cd ../test-tmp && pwd)" PATH="$PWD/.venv/bin:$PATH" bash tests/run.sh` | 26 shell suites pass, 0 fail |
+| `PYTHONPATH=apps/brain .venv/bin/python -m unittest discover -s apps/brain/tests -v` | 154 pass |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_hermes_brain_*.py' -q` | 12 pass (also selected by shell wrappers) |
+| `bash scripts/verify_hermes_brain.sh` | **Fails dashboard non-disclosure assertion on stock v1.1.0**; preceding scope/cron/CLI checks pass |
+| Same probe with candidate dashboard module mounted read-only | Pass; dashboard token occurrences 0 |
+| `docker build -t lona-brain-duth301-543d0761 -f apps/brain/Dockerfile .` | Pass |
+| `PYTHONPATH=apps/brain .venv/bin/python tests/brain_mcp_container_test.py lona-brain-duth301-543d0761` | Pass; exact test container removed; image tag then removed |
+| Ruff check and format check on 12 changed Python files | Pass |
+| `bash -n deploy.sh scripts/*.sh tests/*.sh` | Pass |
+| `shellcheck -x scripts/hermes_brain_check.sh tests/hermes_brain_doctor_test.sh tests/hermes_brain_deploy_test.sh tests/hermes_brain_config_test.sh` | Pass |
+| `shellcheck deploy.sh scripts/doctor.sh scripts/selfupdate.sh` | Existing SC2043, SC2015, SC2155; no new diagnostic class |
+| `bandit -q -r apps/brain/brain scripts/hermes_memory_check.py scripts/hermes_brain.py scripts/hermes_brain_cron.py` | 7 existing findings in unchanged bind/default-token/urlopen/subprocess sites; no new helper finding |
+| `pip-audit -r ../brain-audit-requirements.txt --progress-spinner off` | No known vulnerabilities; installed dependencies PyYAML 6.0.5, fsrs 6.3.4, typing-extensions 4.16.0 |
+| `gitleaks detect --source . --log-opts 'origin/main..HEAD' --redact --no-banner` | No leaks in implementation commits; rerun over final PR head before delivery |
+
+Hermes image: `nousresearch/hermes-agent:v1.1.0`, id
+`sha256:33935c28e77a282086c6e976adb9887221b846fa7f8ef775a93b8b5d47f0c84e`.
+Built Brain image manifest:
+`sha256:52c50b161c0411448283d72250ed6ca6ee1447c0d03c2962330304d54abdd1e3`.
+
+The pre-existing startup test now asserts the foreground distill's call count,
+model and receipt before the worker can process unrelated practice jobs. The
+same assertions and real worker remain; no skip, retry or relaxed count was added.
+The doctor keeps its existing no-free-model explanatory output while still
+checking platform health, including cron, in that case.
+
+## Verified boundaries
+
+- Named token rotation/revocation is immediately visible to the running Brain
+  listener; legacy/other clients survive. Symlinks, public/malformed files,
+  unsafe client names, directory modes and the 32-client cap are covered.
+- Internal `brain:8771` is accepted with a valid token, including over the
+  published listener as explicitly accepted at plan; every internal Origin is
+  rejected. Candidate tokens and container logs are checked without printing them.
+- The deploy matrix exercises `up`, `sync`, `config`, repeat runs and true→off
+  transitions. Only an exact true opts in; owner-only/no-group exposure gates are
+  enforced and deep merge cannot reset the final value. Telegram toolsets remain
+  unchanged. Group routing exceptions are not enabled.
+- Q1 terminal/execute_code actual child processes lack the token. CLI config/MCP
+  output has zero canary hits. Q2 helper-before-interpolation and all ten team
+  profiles' non-inheritance pass. Dashboard stock failure is reported above.
+- Cron default resolution excludes Brain. Per-job exposure/aliases, `no_mcp`,
+  explicit empty lists, invalid ids/types and unknown toolsets are tested in the
+  real pinned-image resolver. Doctor rc=1, stateful owner notification, bad output
+  suppression, and absent monitoring warnings have shell regression coverage.
+- Manual and pre-update tar members exclude Hermes secrets; restored plaintext
+  is absent. The deploy sandbox scans for its generated canary outside the one
+  allowed secret file, including YAML/env/logs. No raw secret values are printed.
+- MEMORY.md checks cover exact 80%, just over, overflow, Unicode, § delimiters,
+  absent/invalid dates, unreadable input under the unprivileged workspace user,
+  symlinks and capped/invalid input. SOUL preserves owner-confirmed promotion.
+
+## Live verification still required
+
+AC1 recall/citation, AC4 model injection (including exfiltration, terminal,
+memory-poisoning and secret-draft canaries), AC8/10 promotion and confirmation,
+and AC14 end-to-end model degradation remain QA work after the image blocker is
+closed. Offline transport checks do not replace those transcripts. AC7 remains
+PENDING until seven days of ordinary owner use; follow-up belongs to Phương-CTO/QA
+as agreed. Full long-lived Hermes 401/timeout/debug log scanning is also pending.

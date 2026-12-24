@@ -1,0 +1,25 @@
+--- a/hermes_cli/web_routers/config_env.py
++++ b/hermes_cli/web_routers/config_env.py
+@@ -87,9 +87,19 @@
+     # the whole gateway for >1s. asyncio.to_thread copies the contextvar
+     # context, so the profile override stays scoped to the worker thread.
+     # Opt in to saved values so clients can distinguish user choices from defaults.
+-    config = await scoped_to_thread(
+-        profile, lambda: _normalize_config_for_web(load_config() if include_defaults else read_raw_config())
+-    )
++    def _read_for_dashboard():
++        raw = read_raw_config()
++        config = _normalize_config_for_web(load_config() if include_defaults else raw)
++        # MCP headers may contain credentials from secrets.command. The dashboard
++        # must return their saved references, never the expanded bearer values.
++        raw_servers = raw.get("mcp_servers") or {}
++        for name, server in (config.get("mcp_servers") or {}).items():
++            saved = raw_servers.get(name) or {}
++            if isinstance(server, dict) and isinstance(saved, dict) and "headers" in saved:
++                server["headers"] = dict(saved["headers"])
++        return config
++
++    config = await scoped_to_thread(profile, _read_for_dashboard)
+     # Strip internal keys that the frontend shouldn't see or send back
+     return {k: v for k, v in config.items() if not k.startswith("_")}
+ 

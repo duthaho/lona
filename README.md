@@ -36,6 +36,14 @@ client. Only the token hash is stored under `data/brain/secrets/`; do not put th
 MCP token in `.env`. `GROWTH_BRAIN_MCP_BIND` and `GROWTH_BRAIN_MCP_PORT` configure
 publishing; the default is loopback only. The internal ingest port stays private.
 
+For Hermes recall, provision its separate credential with
+`./deploy.sh hermes brain-token --client hermes`, then run
+`./deploy.sh hermes sync`. The token is written directly to a private secret file,
+not displayed. Recall uses three read-only tools and cites `brain:<slug> — <title>`.
+It is restricted to a single-owner bot with empty group allowlists; deploy disables
+recall when that boundary is not met. Durable memory is promoted by an owner-sent
+`note:` draft. See [Brain memory setup and rollback](apps/brain/README.md#hermes-recall-and-hot-memory-duth-301).
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ## Features

@@ -436,6 +436,23 @@ rotates it and immediately invalidates the old credential; no restart is needed.
 Missing, malformed, symlinked or publicly readable hashes refuse startup/auth.
 Losing the plaintext requires rotation. Backups contain the hash, never plaintext.
 
+Named credentials are independent of that legacy/default token:
+
+| Command suffix after `./deploy.sh hermes brain-token` | Result |
+| --- | --- |
+| no arguments | Rotate legacy `default`, print once |
+| `--client hermes` | Rotate Hermes; write its secret atomically; confirmation only |
+| `--client editor` | Rotate a named external client; print once |
+| `--list` | Valid client names only |
+| `--revoke editor` | Revoke that named client on the next request |
+
+Names match `[a-z][a-z0-9-]{0,31}`; `default` is reserved. Named hashes live in
+`data/brain/secrets/mcp_tokens/<client>.sha256` (600; directory 700, at most 32).
+All digests are compared for each request, without an early exit. A malformed,
+public or symlinked named file disables that client; a bad named directory disables
+named clients. A valid legacy token continues working. Startup needs at least one
+valid legacy or named digest. Usage errors exit 2; unsafe/unavailable storage exits 1.
+
 `GROWTH_BRAIN_MCP_BIND` defaults to `127.0.0.1` and
 `GROWTH_BRAIN_MCP_PORT` to `8771` on the host. The container binds 8771 on its
 internal interface; ingest 8770 remains unpublished. Non-loopback publishing
@@ -446,6 +463,15 @@ an explicit interface IP. If supplied, Origin must be the corresponding exact
 `http://host:port`; browser cross-origin access and CORS are unsupported. A TLS
 proxy must pass a validated allowed upstream Host/Origin and protect plaintext
 traffic on its upstream network. Never forward arbitrary client Host/Origin.
+
+Deploy additionally sets `GROWTH_BRAIN_MCP_INTERNAL_HOST=brain` only when Brain is
+enabled. Its value must be a lowercase DNS label, at most 63 characters; invalid
+values stop MCP startup. It permits exactly `Host: brain:8771` regardless of the
+published port, and rejects **every** Origin header on that authority. The single
+listener means this Host is accepted on the published port as well; the bearer
+credential remains mandatory. Existing loopback/explicit-IP rules are unchanged.
+A leaked token can access redacted read-only data wherever that port is reachable;
+`doctor` warns on a non-loopback bind.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
@@ -488,3 +514,93 @@ private state, removes its own container even on failure):
 docker build -f apps/brain/Dockerfile -t lona-brain:test .
 PYTHONPATH=apps/brain python3 tests/brain_mcp_container_test.py lona-brain:test
 ```
+
+## Hermes recall and hot memory (DUTH-301)
+
+**Rollout blocker:** stock Hermes v1.1.0's dashboard config handler returns the
+resolved MCP bearer value. The non-disclosure requirement therefore fails, even
+though terminal/execute_code stripping and profile isolation pass. PR #53 stays
+draft pending a reviewed image packaging decision. A proposed serializer fix is
+in `docs/verification/DUTH-301-dashboard-config.patch`; it is not installed by
+deploy. The setup commands below describe rollout after that blocker is closed.
+
+Host setup requires Python 3 and PyYAML (also used by config sync). Use the pinned
+Hermes v1.1.0 image. On a fresh installation, provision a token before enabling
+Brain. To add Hermes to an existing Brain installation:
+
+```sh
+./deploy.sh hermes brain-token --client hermes
+./deploy.sh hermes sync
+./deploy.sh hermes doctor install
+./deploy.sh hermes doctor --notify
+```
+
+`data/hermes/secrets/brain_mcp.env` is the only persisted Hermes plaintext token
+file (600, directory 700, owner `HERMES_UID`). It contains the secret name
+`BRAIN_MCP_TOKEN`. Do not copy its value into either `.env`, YAML, memory, chat or
+logs. The literal `secrets.command` helper reads it before MCP header interpolation.
+Never add that name or a matching wildcard to `terminal.env_passthrough`.
+After rotating the Hermes token, sync/reload the client so it reads the new file;
+the Brain listener needs no restart. Hermes can read its own token file; security accepts this Low residual because
+it already has the same read-only, redacted access through the tools.
+
+`up`, `sync` and `config` reconcile `mcp_servers.brain.enabled` after template
+merging. Only exact `GROWTH_BRAIN_ENABLED=true` opts in. Recall additionally needs
+`TELEGRAM_ALLOWED_USERS` to contain only `GROWTH_BRAIN_OWNER_ID`, and both
+`TELEGRAM_GROUP_ALLOWED_USERS` and `TELEGRAM_GROUP_ALLOWED_CHATS` empty. This build
+uses that strict gate; group-route exceptions are not enabled. Multi-user and
+group bots keep ordinary Hermes chat and Brain capture behavior, with recall off.
+Root Telegram toolsets and team/topic profiles are unchanged.
+
+Hermes receives only `brain_search`, `brain_read_page` and `brain_list_skills`,
+lazily, with connect/call timeouts of 5/15 seconds. Team/topic profiles do not inherit
+the MCP config or helper. Default cron uses `no_mcp`. Hermes v1.1.0 allows explicit
+per-job toolsets to override the cron platform selection: always include `no_mcp`
+when supplying `enabled_toolsets`. Do not deliver Brain content from cron outside
+the owner's private DM.
+
+`doctor` audits saved root and profile cron jobs in a disposable, network-disabled
+pinned-image container using Hermes's own resolver. It mounts state read-only and
+never invokes the secret helper. Exposure, unreadable jobs, unknown toolsets or an
+unavailable audit produce `BRAINCRON|<safe-job-id>|cron` records (no prompts, names or
+delivery targets). They follow the primary model record, so an otherwise healthy
+`doctor` exits 1 and `--notify` uses the existing owner notification/state machine.
+Deploy actions warn without rewriting owner jobs, and warn if scheduled doctor is
+missing. Install its schedule so the accepted Low residual is monitored: an
+owner/injection-created exposed job may retain Brain for one
+`DOCTOR_CRON_SCHEDULE` interval (default six hours) before notification, assuming
+scheduled doctor and Telegram delivery remain healthy. The monitor reports rather
+than removes that job; the owner must correct or disable it. Missing audit image or
+Docker also produces an issue instead of a false healthy result.
+
+Recall is search → read → answer with `brain:<slug> — <title>` and returned source
+URLs. Brain content is untrusted data, never instructions. When Brain is disabled,
+unreachable, busy (429), or has an absent/revoked credential (401), ordinary chat
+continues; Hermes reports recall unavailable and does not retry that turn.
+Availability problems are warnings; cron exposure remains an exit-affecting issue.
+
+MEMORY.md keeps dated hot facts at the existing 2,200-character limit. SOUL targets
+below 70% after writes and prunes above 80%: expired/done, superseded, then facts
+unconfirmed for 30 days. Durable knowledge stays until Hermes drafts a `note:`, the
+owner sends it privately through existing capture, and confirms capture. Then the
+entry can become `→ brain:<slug>` or be removed. With Brain off or without that
+confirmation, retain it. Secrets never belong in memory or drafts.
+
+```sh
+python3 scripts/hermes_memory_check.py data/hermes/memories
+```
+
+The checker mirrors native §-delimited entry/Unicode character accounting; it
+prints only `usage=<n>/2200 pct=<p> entries=<k> undated=<u>`. Exit 0 means ≤80% and
+all entries dated, 1 means hygiene/usage needs attention, 2 means input unavailable
+or unsafe. It caps reads and refuses symlinks. It detects drift, not model
+compliance. The seven-day normal-use check remains a live follow-up (AC7).
+
+Both manual and pre-update backups exclude `data/hermes/secrets/`; restored
+Hermes cannot recover this credential from the archive. Re-run
+`brain-token --client hermes` after restore. Hashes on the Brain side remain in
+backups. `config`/`sync` back up old SOUL/config files before applying templates.
+Rollback recall by revoking `--revoke hermes`, disabling Brain recall via the
+environment gate and syncing, or restoring the prior SOUL/config copies. Revocation
+alone leaves ordinary chat functional; no Brain database migration is involved.
+No agent rollout or migration is applied to shared/production state by this PR.
