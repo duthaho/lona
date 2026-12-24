@@ -969,6 +969,66 @@ class Case(unittest.TestCase):
                     r"(?:from|import)\s+(?:openai|anthropic|httpx|requests)\b",
                 )
 
+    def test_subscription_template_starts_and_distills_on_openrouter(self):
+        import yaml
+        from brain.__main__ import main
+        from brain.mcp_token import generate
+
+        template = (
+            Path(__file__).resolve().parents[3] / "config/hermes/config.yaml"
+        ).read_text()
+        config = yaml.safe_load(template)
+        self.assertEqual(config["model"]["provider"], "openai-codex")
+        root = self.root / "subscription-startup"
+        generate(root)
+        original = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if str(path) == "/config/hermes.yaml":
+                return template
+            return original(path, *args, **kwargs)
+
+        captured = []
+
+        def ingest(service, token):
+            captured.append(service.inbound(inbound()))
+            service.tick()
+            return Mock()
+
+        def llm(*args, **kwargs):
+            return LLM(*args, **kwargs, transport=self.llm.transport)
+
+        mask = os.umask(0o077)
+        try:
+            with (
+                patch.dict(
+                    os.environ, {**ENV, "OPENROUTER_API_KEY": "fixture-key"}, clear=True
+                ),
+                patch("sys.argv", ["brain", "serve", "--data-dir", str(root)]),
+                patch.object(Path, "read_text", read),
+                patch("brain.__main__.LLM", side_effect=llm),
+                patch("brain.__main__.server", side_effect=ingest) as api,
+                patch("brain.__main__.mcp_server") as mcp,
+                patch("brain.__main__.signal.signal"),
+                patch("brain.service.Telegram.send", side_effect=self.sent.append),
+            ):
+                main()
+            api.assert_called_once()
+            mcp.assert_called_once()
+            self.assertEqual(len(self.calls), 1)
+            self.assertEqual(
+                self.calls[0]["model"], config["fallback_providers"][0]["model"]
+            )
+            restored = Store(root)
+            try:
+                source = restored.source(captured[0]["source_id"])
+                self.assertEqual(source["status"], "distilled")
+                self.assertIn("retrieval", self.sent[-1])
+            finally:
+                restored.close()
+        finally:
+            os.umask(mask)
+
     def test_startup_yaml_failure_never_echoes_configuration_body(self):
         import yaml
         from brain.__main__ import main
