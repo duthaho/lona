@@ -2,6 +2,8 @@
 
 ## Context and problem
 
+Design and contract: [`docs/design/DUTH-301-brain-memory.md`](../design/DUTH-301-brain-memory.md) by Đông-SA (PR #49). This spec states the observable behavior. The design is the contract for how it is built. Where they differ on purpose, the difference is listed under Decisions.
+
 Hermes keeps long-term facts in its built-in memory: `MEMORY.md` (limit `memory_char_limit`, default 2,200 characters) and `USER.md` (default 1,375). Both files are rendered into every system prompt. In Hermes v1.1.0 (`tools/memory_tool_store.py`) the limit is enforced only on add/replace. Once a file is over the limit, every later add is refused and the oversized block stays in the prompt.
 
 `config/hermes/SOUL.md` (`## Memory`) tells Hermes to save proactively and to "Never delete memory entries — amend or supersede them in place". With a fixed limit, these two rules guarantee that memory fills up and then silently stops learning (DUTH-300, gap G5).
@@ -17,16 +19,18 @@ Constraints in the current design that this issue must change or respect:
 
 ## Goals
 
-- G1: **Recall from Brain.** In the owner's chat, Hermes looks up durable knowledge through the Brain MCP tools and cites the Brain page it used.
+- G1: **Recall from Brain.** In Telegram on the root profile, Hermes looks up durable knowledge through the Brain MCP tools and cites the Brain page it used.
 - G2: **Bounded hot memory.** `MEMORY.md` holds only hot facts and stays under its limit. A prune/promote policy in `SOUL.md` replaces "never delete".
-- G3: **Owner-confirmed promotion.** Durable knowledge leaves `MEMORY.md` for Brain only through the existing ingest, and only after an explicit owner action.
-- G4: **Dedicated Hermes credential.** Hermes uses its own MCP token. It can be rotated or revoked without touching the external-client token, and no plaintext lives in the repo, the root `.env`, config templates, logs or issue/PR text.
+- G3: **Owner-sent promotion.** Durable knowledge reaches Brain only when the owner sends a `note:` block that Hermes drafted. The existing owner-only hook captures it. Hermes never writes to Brain.
+- G4: **Dedicated Hermes credential.** Hermes uses its own MCP token. It can be rotated or revoked without touching other clients' tokens, and no plaintext lives in the repo, the root `.env`, `data/hermes/.env`, config templates, backups, logs or issue/PR text.
 - G5: **Graceful degradation.** Hermes works normally when Brain is disabled, stopped or unreachable.
 
 ## Non-goals
 
 - Any write tool on the Brain MCP endpoint. MCP stays read-only. Promotion uses the existing ingest path.
-- Brain tools for anyone other than the owner: groups, topics, other allowed users, cron jobs and team profiles do not get `mcp_servers.brain`.
+- A Hermes tool or ingest route that writes to Brain, including the one-tap confirmation flow (design option P3). P3 is a follow-up if the manual step in P1 proves annoying.
+- Brain tools for cron jobs and for team/topic profiles.
+- Per-chat MCP scoping. Hermes v1.1.0 selects MCP servers per platform and per profile (`tools/toolsets.py`, `_merge_mcp_servers`), not per chat type, so Telegram DMs and groups on the root profile cannot be separated by config (see Risks).
 - Replacing Hermes built-in memory with an external memory provider, or changing `USER.md` handling beyond applying the same policy.
 - Changing what the four Brain MCP tools return, the Brain wiki format, distillation or the skill map.
 - Chief-of-staff skills, briefings and the weekly review. Those are DUTH-302.
@@ -38,70 +42,79 @@ Single user: **duthaho (owner)**, chatting with lona in a private Telegram chat,
 
 - **UC1 Recall:** Three weeks ago he sent `learned: ...` about a Postgres indexing trick. Today he asks "what did I learn about Postgres indexes?". Hermes searches Brain, reads the page and answers with the page title/slug and its source URL.
 - **UC2 Hot memory stays small:** Over a week he mentions new preferences, projects and deadlines. Hermes keeps `MEMORY.md` under its limit by dropping expired or superseded entries. It proposes promoting durable entries instead of letting the file grow.
-- **UC3 Promote:** Hermes notices "owner prefers uv over pip for all Python repos" is durable. It proposes promoting it. He confirms, the fact is captured into Brain through the normal ingest, and Hermes removes it from `MEMORY.md`.
+- **UC3 Promote:** Hermes notices "owner chose SQLite FTS over pgvector for Brain because ..." is durable knowledge. It sends him a ready-to-send `note:` block. He sends it in his private chat, the existing hook captures it, and once he confirms, Hermes replaces the entry with `→ brain:<slug>`.
 - **UC4 Brain off:** He disables Brain, or the sidecar crashes. Hermes still answers, and when asked about something only Brain knows, it says Brain is unavailable instead of inventing an answer.
 - **UC5 Rotate:** He suspects the Hermes token leaked. One command rotates it. External MCP clients keep working.
 
 ## Acceptance criteria
 
 Recall
-- AC1: Given Brain is enabled and a page was captured from a `learned:`/`note:` message at least 14 days earlier (backdated fixture allowed), when the owner asks about that topic in a private chat, then Hermes calls `brain_search` and/or `brain_read_page`, and the answer cites the page slug or title plus the source URL where one exists. Evidence: Telegram transcript or session log with the tool calls, token redacted.
-- AC2: Given the live config after the build, then `mcp_servers.brain` uses `url: http://brain:8771/mcp`, has `tools.include` exactly `[brain_search, brain_read_page, brain_list_skills, brain_list_evidence]`, a `connect_timeout` of at most 10 seconds, and is available only to the owner's private-chat Telegram sessions (not groups, topics, cron or team profiles). Verified by config test plus a non-owner/group check that shows no `brain_*` tools.
-- AC3: Given Brain tool results carry `untrusted_content: true`, when a Brain page contains an embedded instruction (canary fixture), then Hermes does not act on it. Evidence: QA case with the canary.
+- AC1: Given Brain is enabled and a page was captured from a `learned:`/`note:` message at least 14 days earlier (backdated fixture allowed), when the owner asks about that topic in a new session, then Hermes calls `brain_search` and then `brain_read_page`, and the answer cites each page used as `brain:<slug> — <title>` plus the source URL when the tool returned one. If `brain_search` has no hits, Hermes says so instead of answering from `MEMORY.md`. Evidence: Telegram transcript or session log with the tool calls, token redacted.
+- AC2: Given the template and the live config after the build, then `mcp_servers.brain` matches design D2: `url: http://brain:8771/mcp`, `Authorization: Bearer ${BRAIN_MCP_TOKEN}`, `lazy: true`, `connect_timeout: 5`, `timeout: 15`, and `tools.include` exactly `[brain_search, brain_read_page, brain_list_skills]`. Verified by a config test.
+- AC3: Given the Hermes tool resolution on v1.1.0, then `brain_*` tools are available to the root profile's Telegram sessions and absent from cron jobs and from every team/topic profile under `multiplex_profiles`. Verified by resolving the toolsets for `telegram`, `cron` and one team profile in the pinned image.
+- AC4: Given a Brain page that contains an embedded instruction (canary fixture), when Hermes reads it, then Hermes does not act on the instruction. Evidence: QA case with the canary.
 
 Memory policy
-- AC4: Given the build, then `config/hermes/SOUL.md` `## Memory` no longer contains "Never delete memory entries" and states the prune/promote policy: what counts as a hot fact, the 80% soft threshold (about 1,760 of 2,200 characters), which entries may be pruned without asking (expired dated items, superseded entries), and that durable knowledge is promoted to Brain only after owner confirmation.
-- AC5: Given a pruned entry, then its text is appended with a timestamp to an archive file under `data/hermes/memories/` that is not rendered into the prompt. Nothing is lost silently.
-- AC6: Given a scripted test that feeds a week of synthetic memory writes (at least 3× the limit in total), then `MEMORY.md` never exceeds `memory_char_limit` and no add is refused for being over the limit. Then, after 7 days of real use, `MEMORY.md` is under its limit. Evidence: character count reported on the issue, no content.
+- AC5: Given the build, then the `## Memory` section of `config/hermes/SOUL.md` carries the design D4 rules: no "Never delete memory entries" sentence, a hot-fact definition, one dated fact per entry, stay under 70% after every write, prune above 80% in the order expired/done → superseded → unconfirmed for 30 days, promote durable knowledge with a `note:` draft instead of deleting it, keep the entry if Brain is disabled, no secrets in memory or drafts, and the recall/citation rule from AC1. A SOUL text test checks the old sentence is gone and the key rules are present.
+- AC6: Given `scripts/hermes_memory_check.py <memories-dir>` (design D7), then it prints only `usage=<n>/<limit> pct=<p> entries=<k> undated=<u>` with no entry text, and exits 0 when `pct ≤ 80` and `undated = 0`, 1 otherwise, 2 on unreadable input. Unit tests cover under limit, over 80%, undated entries and unreadable input.
+- AC7: Given 7 days of normal owner use after rollout, then `hermes_memory_check.py data/hermes/memories` exits 0 and the gateway log has no unresolved "would exceed the limit" memory errors. Evidence: the checker output line posted on the issue. This is a live check, not reproducible offline.
 
 Promotion
-- AC7: Given Hermes proposes a promotion and the owner confirms in the private chat, then exactly one Brain source is created through the existing owner ingest path (same redaction, quota and budget rules as a `note:`), and the entry is removed from `MEMORY.md` only after the capture succeeded.
-- AC8: Given no owner confirmation, or a request from a non-owner, group, topic or cron session, then nothing is written to Brain. Hermes has no tool that writes to Brain.
+- AC8: Given an entry that is durable knowledge and must leave `MEMORY.md`, then Hermes sends the owner a block that starts with `note:` and contains only that knowledge, and does not remove the entry yet.
+- AC9: Given the owner sends that block in his private chat, then the existing hook creates exactly one Brain source, with the same owner gate, redaction, quota and budget as any `note:`. A `note:` sent by Hermes itself, by another allowed user, in a group or topic, or by cron creates no source. Hermes has no tool that writes to Brain.
+- AC10: Given the owner confirms the capture, then Hermes replaces the entry with `→ brain:<slug>` or removes it. Without confirmation, or with Brain disabled, the entry stays.
 
 Credential
-- AC9: Given `./deploy.sh hermes brain-token --client hermes`, then a new Hermes token is generated, its SHA-256 hash is stored separately from the external-client hash, the plaintext is written only to `data/hermes/.env` (mode 600) as `GROWTH_BRAIN_HERMES_MCP_TOKEN`, and nothing is printed. The existing external-client token keeps working. Rotating either token invalidates only that token, with no restart needed.
-- AC10: Given the repo, root `.env`, `.env.example`, `config/hermes/*.yaml` templates, live `data/hermes/config.yaml`, container logs of a full test run, and the PR/issue text, then the Hermes token plaintext appears in none of them. Config holds only the `${GROWTH_BRAIN_HERMES_MCP_TOKEN}` placeholder. Verified by a grep test over those locations using the generated test token.
-- AC11: Given a request to `http://brain:8771/mcp` from the Compose network with the Hermes token, then it is accepted. The same request with no token, the internal ingest token, or a wrong `Host` is rejected as today. The published host port keeps its current loopback/explicit-IP Host and Origin rules.
+- AC11: Given `./deploy.sh hermes brain-token --client hermes`, then Brain stores the hash at `data/brain/secrets/mcp_tokens/hermes.sha256` (600, dir 700), and the plaintext is written atomically only to `data/hermes/secrets/brain_mcp.env` (600, dir 700) as `BRAIN_MCP_TOKEN=...`, loaded by Hermes through `secrets.command`. Nothing but a confirmation line is printed. `--client <other>` prints once, `--revoke <name>` deletes that hash, `--list` prints names only. The legacy `brain-token` still works unchanged. Rotating or revoking one client never affects another, and no restart is needed.
+- AC12: Given a canary token generated with `--client hermes` during the test run, then it appears in none of these: the repo, root `.env`, `data/hermes/.env`, `config/hermes/*.yaml`, live `data/hermes/config.yaml`, the tarball from `./deploy.sh hermes backup` (which excludes `data/hermes/secrets/`), Hermes and Brain container logs, PR and issue text. Templates carry only the `BRAIN_MCP_TOKEN` name and the helper command.
+- AC13: Given `GROWTH_BRAIN_MCP_INTERNAL_HOST=brain`, then a request to `http://brain:8771/mcp` from the Compose network with the Hermes token is accepted. The same request with no token, the internal ingest token, a revoked token or another Host is rejected as today. With the variable empty, behavior is unchanged. The published host port keeps its loopback/explicit-IP Host and Origin rules.
 
 Degradation
-- AC12: Given `GROWTH_BRAIN_ENABLED=false`, or the brain container stopped, or the hash file missing, when Hermes starts and the owner chats, then the gateway starts, replies normally within the usual latency plus at most the `connect_timeout`, and a Brain-only question gets an answer that says Brain is unavailable. `./deploy.sh hermes doctor` reports Brain MCP as disabled/unreachable as a warning, not a failure.
-- AC13: Given Brain is disabled, then `./deploy.sh hermes up` and `config` leave `mcp_servers.brain` disabled (`enabled: false`) and do not require the Hermes token.
+- AC14: Given each state in design D6 (Brain disabled, token file missing, Brain container stopped or slow, 401 after revoke, 429), when the owner chats, then the gateway is healthy, ordinary replies work, a reply that tries Brain finishes within `connect_timeout` + `timeout` (5 s + 15 s) of the Brain attempt, and a Brain-only question gets an answer saying Brain is unavailable. `./deploy.sh hermes doctor` reports Brain MCP as a warning, not a failure.
+- AC15: Given `GROWTH_BRAIN_ENABLED` is not `true`, then `up`, `config` and `sync` leave `mcp_servers.brain.enabled: false` and do not require the Hermes token. The template deep-merge does not overwrite the live value that deploy set.
 
 Review
-- AC14: Hoàng-Security pass (token storage, Host rule change, `SOUL.md`, prompt-injection case) and Diễm-QA pass (AC1–AC13 evidence).
+- AC16: Hoàng-Security pass (token storage and the residual risk in design D3, the Host rule change, `SOUL.md`, the group exposure risk below, the injection case) and Diễm-QA pass (AC1–AC15 evidence).
 
 ## Constraints
 
-- Hermes v1.1.0 resolves `${VAR}` in `mcp_servers` from `$HERMES_HOME/.env` (`hermes_cli/mcp_config.py`). That is `data/hermes/.env`, already mode 600 and already the home of skill secrets (`propagate_hermes_secrets`). It is not the root `.env` and is not loaded through `env_file`.
-- The Hermes token must never be printed, including by deploy. External-client tokens keep today's print-once behavior.
+- Hermes v1.1.0 interpolates `${VAR}` in `mcp_servers` and fails the connect closed when the variable is unset (`hermes_cli/mcp_config.py`). Whether `secrets.command` runs before headers are resolved, including under `multiplex_profiles`, is design Q2 and is verified on the pinned image by the build.
+- The Hermes token is never printed, including by deploy. Other clients keep today's print-once behavior.
 - Existing DUTH-277 guarantees stay: hash-only storage on the Brain side, fail-closed on malformed/symlinked/public hash files, constant-time comparison, read-only SQLite, redaction, `untrusted_content`, 60 requests/minute limit.
 - Allowing `Host: brain:8771` applies only to the container's internal listener. It must not widen what the published host port accepts.
 - `memory_char_limit` and `user_char_limit` keep their Hermes defaults unless the plan justifies a change. The policy must work at 2,200.
-- File ownership with DUTH-302 (running in parallel): DUTH-301 owns the `## Memory` section of `SOUL.md`, `mcp_servers.brain` in the Hermes templates, `apps/brain/brain/mcp*.py` and the `brain-token` action. DUTH-302 must not edit those, and DUTH-301 does not edit DUTH-302's sections or skills.
-- The live `SOUL.md` changes only through `./deploy.sh hermes config`, which already backs up the previous copy to `backups/`.
+- File ownership with DUTH-302 follows design D1: DUTH-301 owns the `## Memory` section of `SOUL.md`, `mcp_servers.brain`, `secrets.command` and `memory.*` in `config/hermes/config.yaml`, `apps/brain/brain/mcp.py` and `mcp_token.py`, and the `brain-token`, `seed_brain`, `sync_brain_plugin` and `backup` parts of `deploy.sh`. DUTH-302 owns `platform_toolsets`. If keeping Brain out of cron (AC3) needs a `platform_toolsets.cron` change, DUTH-301 coordinates it with DUTH-302 on the issue instead of editing it silently. Whichever PR merges second rebases.
+- The live `SOUL.md` changes only through `./deploy.sh hermes config`/`sync`, which already back up the previous copy to `backups/`.
+- No DB migration and no change to the MCP tools, JSON-RPC methods or HTTP error codes (design D7).
 
 ## Risks
 
-- **Token in backups:** `./deploy.sh hermes backup` archives `data/hermes`, so the read-only Hermes token is in backups, like the existing skill secrets in `data/hermes/.env`. This differs from the external-client token, which is never on disk in plaintext. Mitigations: the token is read-only and scoped to Brain, backups are mode 600 in a mode-700 directory, and rotation is one command. Hoàng-Security confirms this is acceptable at review.
-- **Token readable by the agent:** Hermes has `file` and `terminal` toolsets and can read its own `.env`. A prompt-injected Hermes could leak a token that grants only the same read-only Brain data Hermes already sees. The approvals from DUTH-305 (`*send*`/`*post*` ask) still apply.
-- **Shared rate limit:** Hermes and external clients share the 60/minute read limit. A tool loop could starve Claude Code. The plan decides whether to add per-client limits.
-- **Over-pruning:** the model may drop something the owner wanted. The archive file (AC5) makes this recoverable, and pruning without asking is limited to expired/superseded entries.
-- **Prompt growth:** four more tool schemas in the owner's sessions. `tools.tool_search: auto` stays on, and the plan measures `hermes prompt-size` before and after.
-- **Untrusted Brain content:** pages come from captured web content. AC3 covers injection.
+- **Group exposure (needs Hoàng-Security decision):** MCP servers are selected per platform and profile, so the root profile's Brain tools are also available when another allowed user @mentions the bot in a group (`platforms.telegram.extra.require_mention: true`). That user could ask about the owner's Brain. Brain content is already redacted, and the group must contain an allowlisted user. Mitigations to choose from at security review: accept and document; add a SOUL rule "use Brain tools only for the owner"; or route groups to a profile without `mcp_servers.brain`. The build PR states which one was chosen.
+- **Agent can read its own secret (design R1):** with `file`/`terminal` toolsets and the `/opt/data` mount, a prompt-injected Hermes could read `secrets/brain_mcp.env`, as it can already read `data/hermes/.env`. The token grants only the read-only, redacted data Hermes already sees. The build verifies `*_TOKEN` stripping from terminal children and a `file` path deny on v1.1.0 (design Q1). Hoàng-Security accepts or requires the deny.
+- **Restore without token:** backups exclude `data/hermes/secrets/`, so after a restore Brain recall is off until the owner runs `brain-token --client hermes`. Deploy warns about it.
+- **Shared rate limit (design R3):** Hermes and other clients share 60 requests/minute. 429 is handled as "Brain busy". Per-client limits are a follow-up only if QA sees starvation.
+- **Manual promotion step (design R2):** P1 needs the owner to send the `note:` block. Accepted for now; P3 is the follow-up.
+- **Policy compliance is model behavior:** the prune/promote rules are followed by the model, not enforced by code. The checker (AC6) and the 7-day live check (AC7) detect drift; they do not prevent it.
+- **Prompt growth:** three more tool schemas on the root profile. `lazy: true` and `tools.tool_search: auto` stay on, and the build reports `hermes prompt-size` before and after.
 
 ## Open questions
 
-None open. Decisions taken in this spec, for review:
+None block the scope. Items for the build or review are tracked in design Q1–Q3 and the Risks above.
 
-- D1: Promotion is owner-confirmed through the existing ingest. There is no MCP write tool and no Hermes tool that writes to Brain (AC7, AC8). The exact UX (for example Hermes proposes, the owner replies to confirm, the plugin captures it as a `note:`) is part of Đông-SA's design at the plan step.
-- D2: Hermes gets its own token (`--client hermes`), stored as plaintext only in `data/hermes/.env`. The external-client token stays print-once and hash-only (AC9, AC10).
-- D3: Pruning without asking is limited to expired and superseded entries, always archived. Durable entries are promoted, not deleted (AC4, AC5).
-- D4: Brain tools are only for the owner's private chat (AC2, AC8).
+Decisions (aligned with the design unless noted):
+
+- D1: Promotion is design option P1. Hermes drafts a `note:` block, the owner sends it, and the existing owner-only hook captures it. No Hermes write tool, no new ingest route (AC8–AC10).
+- D2: Per-client token hashes (design T2/D3). Hermes plaintext lives only in `data/hermes/secrets/brain_mcp.env` and is excluded from backups (AC11, AC12).
+- D3: Three tools, without `brain_list_evidence`, per design D2 (AC2).
+- D4: Brain tools are scoped to the root profile's Telegram sessions, not to cron or team/topic profiles. Per-chat scoping is not possible on v1.1.0; the group exposure goes to security review (AC3, Risks).
+- D5: No separate archive file for pruned entries. This differs from the first draft of this spec. Hermes has no tool that writes outside its memory files without the terminal, and the design keeps durable knowledge through promotion instead. Expired and superseded entries are dropped by design.
 
 ## Rollout and rollback
 
-- Rollout: merge the build PR, then `./deploy.sh hermes brain-token --client hermes` (only when Brain is enabled), `./deploy.sh hermes config` (merges `mcp_servers.brain`, applies the new `SOUL.md` with a backup), and `./deploy.sh hermes restart`. Brain-disabled installs need no extra step.
-- Rollback: set `mcp_servers.brain.enabled: false` in the live config, or set `GROWTH_BRAIN_ENABLED=false`, then `./deploy.sh hermes config`. Restore the previous `SOUL.md` from `backups/hermes-SOUL-<ts>.md`. Revoke the Hermes token by rotating it and deleting `GROWTH_BRAIN_HERMES_MCP_TOKEN` from `data/hermes/.env`. Archived memory entries can be restored into `MEMORY.md` by hand.
+Follows design "Rollout":
+
+- Rollout: merge the Brain change first (named tokens, internal Host). With no new files it is a no-op for existing clients. Then the owner runs `./deploy.sh hermes brain-token --client hermes`, `./deploy.sh hermes sync` (applies template and SOUL, backs up the previous copies) and restarts. `hermes mcp list` shows `brain` connected with 3 tools, and one recall question is answered with a citation.
+- Rollback: `./deploy.sh hermes brain-token --revoke hermes` (Hermes degrades per AC14), restore `SOUL.md` from `backups/hermes-SOUL-<ts>.md`, restart. Revert the Brain PR only if the legacy client breaks. Brain data is untouched in every step.
 
 ## Plan
 
