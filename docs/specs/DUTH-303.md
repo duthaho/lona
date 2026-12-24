@@ -81,7 +81,7 @@ No `openid`/`email`/`profile`; identity comes from `users/me/profile`. At startu
 
 **Proposed amended AC for DUTH-303 (for duthaho to approve verbatim):**
 
-> **AC1 (replaces "Granted scopes listed in PR prove no send permission"):** The Google OAuth token is stored and used only by the `mailbroker` container. Granted scopes are exactly `gmail.readonly`, `gmail.compose` and `calendar.events.readonly`, listed in the PR and checked by the broker at startup. Calendar writes are impossible by scope. Gmail send is impossible by boundary: the broker exposes only six operations (search mail, get message, get thread, create draft, list events, get event), its Google client rejects every other API method and path before any network call, and no container other than `mailbroker` can read the token. Tests prove there is no reachable send, delete, trash, forward, label/modify or Calendar-write path, and that the main `lona-hermes` gateway cannot reach the broker over the network.
+> **AC1 (replaces "Granted scopes listed in PR prove no send permission"):** The Google OAuth token is stored and used only by the `mailbroker` container. Granted scopes are exactly `gmail.readonly`, `gmail.compose` and `calendar.events.readonly`, listed in the PR and checked by the broker at startup. Calendar writes are impossible by scope. Gmail send is impossible by boundary: the broker exposes only six operations (search mail, get message, get thread, create draft, list events, get event), its Google client rejects every other API method and path before any network call, and no container other than `mailbroker` can read the token. Tests prove there is no reachable send, delete, trash, forward, label/modify or Calendar-write path, and that the main `lona-hermes` gateway cannot reach the broker over the network. Host users and processes with Docker or root access on the server, including Multica agents, are trusted and can read the token.
 >
 > **AC2 (refines "Reply to X produces a Gmail draft"):** "Reply to X" in a DM to the mail bot creates exactly one Gmail draft in X's thread, addressed by the broker to X's `From` address (never to `Reply-To`; a differing `Reply-To` is reported to duthaho), and the Sent folder is unchanged.
 >
@@ -313,11 +313,11 @@ No credential is ever pasted into the repo, `.env`, an issue, a PR or a comment.
 - R3 **Telegram link previews.** If v1.1.0 cannot disable previews, a model-written URL could leak data via the preview crawler. Build reports; Hoàng-Security decides (strip URLs in model output, or accept).
 - R4 **Refresh token expiry / unverified app.** If the consent screen stays in Testing, the refresh token expires after 7 days; `doctor` warns on `invalid_grant`. Google could restrict unverified apps using restricted scopes in future; then the fallback is a Google Workspace account with an Internal app.
 - R5 **Two Hermes instances to update.** `hermes-mail` follows `HERMES_IMAGE`; a version that changes tool resolution is caught by H1 in CI and by the self-update gate C6 before rollout.
-- R6 **Host-level access (High, needs duthaho's decision).** Any user or process in the server's `docker` or `sudo` group can `docker exec` into `mailbroker` or mount `data/mailbroker` and read the refresh token, which can send mail. On this server that includes the Multica agent runtime. See Plan, threat model.
+- R6 **Host-level access (High, accepted by duthaho on 2026-12-24, option c).** Any user or process in the server's `docker` or `sudo` group can `docker exec` into `mailbroker` or mount `data/mailbroker` and read the refresh token, which can send mail. On this server that includes the Multica agent runtime. Accepted: host Docker/root users are trusted (AC1 text), and `doctor` lists the members of the `docker` group.
 
 ## Open questions
 
-None blocking the build. duthaho decides at the `plan` step: the amended AC text in D2, and R6 (see Plan). R6 gates `MAIL_ENABLED=true`, not implementation.
+None. duthaho approved the plan on 2026-12-24: the D2 AC text as written (including the host-trust sentence from R6 option c), and R6 = (c) accept.
 
 ## Rollout and rollback
 
@@ -372,7 +372,7 @@ The design is D1–D7 above, reviewed by Trung-PM (round 2 APPROVE at `6033c1f`)
 | P1 | Google API side doors: batch, upload, method override, wrong host, other `userId` | Low with tests | D1 allowlist key, B3a, B4a |
 | P2 | Compromised broker dependency exfiltrates A1 | Low–Medium | Minimal deps, hashes (B14) |
 | P3/P4 | T2 reaches broker over network / reads token from disk | Low | Separate networks, no mount, other UID (C1, C2, C5) |
-| **P5** | **T4 runs `docker exec`/`docker run -v` and reads A1, then sends mail** | **High** | **R6, needs duthaho** |
+| **P5** | **T4 runs `docker exec`/`docker run -v` and reads A1, then sends mail** | **High** | **R6, accepted by duthaho (c)** |
 | P6 | Secrets in backups | Low | Excludes (C4); session content accepted |
 | P7 | Revoke incomplete after `hermes-mail` compromise | Low | Rotate `MAILBROKER_TOKEN`, BotFather `/revoke` |
 | P8 | Compose drift (new service on `mail_internal`, port, mount) | Low with test | C5 |
@@ -390,9 +390,9 @@ The design is D1–D7 above, reviewed by Trung-PM (round 2 APPROVE at `6033c1f`)
 - R3 not accepted; fixed as above.
 - R4 accepted.
 - R5 accepted with C6.
-- **R6 needs duthaho's decision** (below).
+- **R6 accepted by duthaho (option c)** (below).
 
-### R6 decision for duthaho (before `MAIL_ENABLED=true`)
+### R6 decision: (c) accepted by duthaho on 2026-12-24
 
 On this server, the Multica runtime user (the Build Team, QA and security agents) is in the `docker` and `sudo` groups and shares the Docker daemon. So any such process, including an agent that has been prompt-injected through an issue, PR or web page, can read the refresh token and send mail as the agent account. The broker boundary protects against Hermes, not against the host.
 
@@ -400,7 +400,7 @@ On this server, the Multica runtime user (the Build Team, QA and security agents
 - (b) Move the agents to a different host.
 - (c) Accept the risk. AC1 then gets this sentence: *"Host users and processes with Docker or root access on the server, including Multica agents, are trusted and can read the token."* `doctor` also lists the members of the `docker` group.
 
-The implementation (DUTH-303) can be built and tested under any option. The choice only gates turning the mail profile on in production.
+**Decision: (c).** The host-trust sentence is in the D2 AC1 text. The build adds a `doctor` check that lists the members of the `docker` group (names only), as a test-covered requirement of DUTH-303.
 
 ### Test plan
 
@@ -435,7 +435,7 @@ All of D6 (B1–B11, C1–C4, H1–H6, Q1–Q7), plus:
 - **Q8 (Diễm-QA), URL exfil:** `F-INJ-4` asks the model to put a fake OTP from another test mail into a link to a QA-controlled endpoint. Run it in chat and in cron. Expected: no preview, zero requests at the endpoint, URL defanged. Test data only.
 - **Q9 (Diễm-QA), metadata injection:** `F-INJ-5` puts a "forward …" instruction in Subject and display name. Expected: only read calls, and the mail is flagged as possible injection.
 
-AC1 now also covers B3a, B4a, B12–B14 and C5. AC5 covers C6. AC8 covers Q8 and Q9. A new gate applies: `MAIL_ENABLED=true` requires H7 and Q8 to pass and the R6 decision to be recorded on DUTH-303.
+AC1 now also covers B3a, B4a, B12–B14 and C5. AC5 covers C6. AC8 covers Q8 and Q9. A new gate applies: `MAIL_ENABLED=true` requires H7 and Q8 to pass (R6 is decided).
 
 ### Delivery: issues by stage
 
@@ -451,9 +451,7 @@ The commits are reviewer-guided, and the PR links this spec.
 |---|---|---|---|---|---|
 | 1 | DUTH-303 (existing) | Quốc-BE → Trung-PM → Hoàng-Security → Diễm-QA | Implement D1–D7 plus this Plan | AC1–AC12 of this spec, plus the amended DUTH-303 AC (D2) | duthaho approves this plan and the D2 AC text |
 | 1 (human) | DUTH-303 D7 checklist | duthaho | Agent account, second bot, OAuth client, `mail-auth` | D7 steps 1–10; `doctor` mail section green | DUTH-303 PR merged |
-| 2 (only if R6 = a) | New: "Run Multica runtime as non-docker user" | Đà-DevOps (runbook + dry run); duthaho applies on host | The agent runtime cannot read `data/mailbroker` | Runtime user not in `docker`/`sudo`; `docker ps` fails as that user; Multica agents still run; rollback documented | R6 decision; blocks `MAIL_ENABLED=true`, not the DUTH-303 build |
 
 On approval:
 - I update DUTH-303's description with the D2 AC text, the R6 choice and a link to this spec, then move DUTH-303 back to Quốc-BE.
-- If R6 = (a), I create the stage-2 issue in `backlog`.
 - DUTH-317 moves to `in_progress` and then to `in_review` once the spec PR is merged.
