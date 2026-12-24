@@ -42,7 +42,21 @@ say()  { printf '\033[1;36m==>\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 
-env_val() { grep -E "^$1=" .env 2>/dev/null | head -1 | cut -d= -f2- || true; }
+env_val() {
+  local value
+  value="$(grep -E "^$1=" .env 2>/dev/null | head -1 | cut -d= -f2- || true)"
+  case "$1" in
+    GROWTH_BRAIN_ENABLED|HERMES_IMAGE)
+      value="${value#"${value%%[![:space:]]*}"}"
+      value="${value%"${value##*[![:space:]]}"}"
+      case "$value" in
+        \"*\") value="${value#\"}"; value="${value%\"}" ;;
+        \'*\') value="${value#\'}"; value="${value%\'}" ;;
+      esac
+      ;;
+  esac
+  printf '%s\n' "$value"
+}
 
 short() { local s="${1#sha256:}"; printf '%s' "${s:0:12}"; }
 
@@ -93,7 +107,7 @@ make_backup() {
       dc exec -T brain brain snapshot >/dev/null || return 1
     fi
   fi
-  (umask 077; tar czf "$f" --warning=no-file-changed "${paths[@]}" 2>/dev/null) || rc=$?
+  (umask 077; tar czf "$f" --warning=no-file-changed --exclude='data/hermes/secrets' "${paths[@]}" 2>/dev/null) || rc=$?
   [ ! -f "$f" ] || chmod 600 "$f"
   if [ "$rc" -le 1 ]; then
     printf '%s' "$f"
@@ -136,6 +150,22 @@ restore_backup() { # archive
         rm -rf "$tmp"
         return 1
       fi
+    fi
+    # Archives deliberately omit plaintext secrets. Preserve the live directory
+    # across automatic rollback, including changes made during the failed update.
+    rm -rf "$tmp/data/hermes/secrets"
+    if [ -e data/hermes/secrets ] || [ -L data/hermes/secrets ]; then
+      local secret_links
+      if [ -L data/hermes/secrets ] || [ ! -d data/hermes/secrets ] \
+        || ! secret_links="$(find data/hermes/secrets -type l -print -quit)" \
+        || [ -n "$secret_links" ] \
+        || ! cp -a data/hermes/secrets "$tmp/data/hermes/secrets"; then
+        warn "Cannot preserve live Hermes secrets — data left untouched."
+        rm -rf "$tmp"
+        return 1
+      fi
+    else
+      warn "No live Hermes secrets to preserve; re-provision Brain recall with ./deploy.sh hermes brain-token --client hermes after restore."
     fi
   fi
   rm -rf "data/$PLATFORM"

@@ -41,6 +41,7 @@ assert Path('data/brain/secrets/mcp_token.sha256').read_text().strip() == hashli
 assert value not in Path('.env').read_text()
 assert Path('data/brain/secrets/mcp_token.sha256').stat().st_mode & 0o777 == 0o600
 TOKEN
+bash ./deploy.sh hermes brain-token --client hermes > hermes-token.log
 bash ./deploy.sh hermes up > enabled.log
 token="$(sed -n 's/^GROWTH_BRAIN_INTERNAL_TOKEN=//p' .env)"
 [ "${#token}" -ge 32 ] || fail "missing strong internal token"
@@ -116,6 +117,17 @@ PY
 bash ./deploy.sh hermes backup > backup.log
 archive="$(find backups -name 'hermes-*.tar.gz' | head -1)"
 [ "$(stat -c '%a' "$archive")" = 600 ] || fail "archive not private"
+python3 - "$archive" <<'SECRET'
+import sys, tarfile
+from pathlib import Path
+secret = Path('data/hermes/secrets/brain_mcp.env').read_text().strip().split('=', 1)[1]
+assert secret not in Path('hermes-token.log').read_text()
+with tarfile.open(sys.argv[1]) as archive:
+    assert not any(n.startswith('data/hermes/secrets') for n in archive.getnames())
+    for member in archive.getmembers():
+        if member.isfile():
+            assert secret.encode() not in archive.extractfile(member).read()
+SECRET
 mkdir restored
 tar xzf "$archive" -C restored
 PYTHONPATH=apps/brain python3 - <<'PY'
@@ -124,6 +136,7 @@ from fsrs import Card
 from unittest.mock import Mock
 from brain.service import Service
 from brain.store import Store
+assert not Path("restored/data/hermes/secrets/brain_mcp.env").exists()
 store = Store(Path('restored/data/brain'))
 assert (store.root / 'secrets/mcp_token.sha256').read_text() == Path('data/brain/secrets/mcp_token.sha256').read_text()
 from brain.mcp import Reader
@@ -185,6 +198,7 @@ assert_eq original-brain-state "$(cat data/brain/state.txt)" '(rollback restores
 preupdate="$(find backups -name '*-preupdate.tar.gz' | head -1)"
 [ "$(stat -c '%a' "$preupdate")" = 600 ] || fail 'pre-update archive not private'
 tar tzf "$preupdate" > "$SANDBOX/preupdate.list"
+! grep -q 'data/hermes/secrets' "$SANDBOX/preupdate.list" || fail 'pre-update archive contains Hermes secret'
 grep -qx 'data/brain/brain.db' "$SANDBOX/preupdate.list" || fail 'pre-update archive omitted brain DB'
 
 # Only MCP is published, on loopback; vault only appears in the sidecar service.

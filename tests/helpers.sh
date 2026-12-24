@@ -84,6 +84,11 @@ case "${1:-}" in
           chmod 600 data/hermes/auth.json
           rm "$S/refreshed_auth"
         fi
+        if [ -f "$S/refreshed_secret" ]; then
+          cp "$S/refreshed_secret" data/hermes/secrets/brain_mcp.env
+          chmod 600 data/hermes/secrets/brain_mcp.env
+          rm "$S/refreshed_secret"
+        fi
         if [ -f "$S/logout_on_up" ]; then
           rm -f data/hermes/auth.json "$S/logout_on_up"
         fi

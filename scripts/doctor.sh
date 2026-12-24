@@ -254,7 +254,7 @@ EOF
   if [ "$rc" = 0 ]; then
     msg="✅ Lona doctor ($PLATFORM): model chain healthy again."
   else
-    msg="⚠️ Lona doctor ($PLATFORM): model chain issue — ${issues:-degraded}· run: ./deploy.sh $PLATFORM doctor"
+    msg="⚠️ Lona doctor ($PLATFORM): health issue — ${issues:-degraded}· run: ./deploy.sh $PLATFORM doctor"
     case "$results" in *NOLOGIN*) msg="$msg · login: ./deploy.sh hermes cli auth add openai-codex" ;; esac
   fi
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time "$HTTP_TIMEOUT" \
@@ -275,14 +275,15 @@ run_probe() {
     # A subscription-only config (paid primary, no free fallbacks) has no
     # free chain to check — that is healthy, not degraded. Exit 0 so the
     # post-deploy quick check never cries wolf on such a setup.
-    say "$PLATFORM: no free models in the chain — nothing to probe."
-    exit 0
+    [ "$QUIET" = 1 ] || say "$PLATFORM: no free models in the chain — checking platform health."
+    chain="skip:no-models"
   fi
-  fetch_listing
+  [ "$chain" = skip:no-models ] || fetch_listing
   while IFS= read -r line; do
     provider="${line%%:*}"
     id="${line#*:}"
     case "$provider" in
+      skip) status=OK tier=none ;;
       oauth)
         status="$(probe_oauth)"
         tier=oauth
@@ -328,6 +329,9 @@ EOF
     local checks uid
     uid="$(env_val HERMES_UID)"
     checks="$(python3 scripts/hermes_subscription.py "$(config_file)" "${uid:-$(id -u)}")"
+    [ -z "$checks" ] || results="$results$checks
+"
+    checks="$(bash scripts/hermes_brain_check.sh)"
     [ -z "$checks" ] || results="$results$checks
 "
   fi

@@ -36,6 +36,21 @@ client. Only the token hash is stored under `data/brain/secrets/`; do not put th
 MCP token in `.env`. `GROWTH_BRAIN_MCP_BIND` and `GROWTH_BRAIN_MCP_PORT` configure
 publishing; the default is loopback only. The internal ingest port stays private.
 
+For Hermes recall, provision its separate credential with
+`./deploy.sh hermes brain-token --client hermes`, then run
+`./deploy.sh hermes sync`. The token is written directly to a private secret file,
+not displayed. Recall uses three read-only tools and cites `brain:<slug> — <title>`.
+It is restricted to a single-owner bot with empty group allowlists; deploy disables
+recall when that boundary is not met, including grants in `data/hermes/.env`
+and both `data/hermes/platforms/pairing/telegram-approved.json` and
+`data/hermes/pairing/telegram-approved.json`. Unreadable or unsafe access state
+also disables recall. Brain opt-in sets Telegram unauthorized DMs to `ignore`;
+this policy stays saved when Brain is switched off. Periodic doctor reports
+`BRAINEXPOSE|telegram|access` with a failing exit status and owner notification
+if access later expands. Doctor does not revoke grants: revoke unintended access
+and run `./deploy.sh hermes sync` before using recall again. Durable memory is promoted by an owner-sent
+`note:` draft. See [Brain memory setup and rollback](apps/brain/README.md#hermes-recall-and-hot-memory-duth-301).
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ## Features

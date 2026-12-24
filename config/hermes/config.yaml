@@ -67,6 +67,8 @@ auxiliary:
 # terminal (most skills need it), drop browser/desktop/image-video. Applies on /reset.
 platform_toolsets:
   telegram: [web, vision, file, terminal, skills, memory, session_search, cronjob, clarify, kanban]
+  # Default unattended jobs do not receive globally enabled MCP servers.
+  cron: [hermes-cron, no_mcp]
   # Stricter, no-shell (breaks terminal-backed skills): [web, vision, file, skills, memory, session_search, todo, clarify, messaging]
 
 # Remember prefs/projects across chats; auto-save (single-owner bot).
@@ -347,3 +349,23 @@ cron:
   proactive: false
 lsp:
   enabled: false
+
+# Read-only Brain recall; deploy reconciles enabled AFTER template merges.
+mcp_servers:
+  brain:
+    url: http://brain:8771/mcp
+    headers:
+      Authorization: "Bearer ${BRAIN_MCP_TOKEN}"
+    enabled: false
+    trust: full
+    lazy: true
+    connect_timeout: 5
+    timeout: 15
+    tools:
+      include: [brain_search, brain_read_page, brain_list_skills]
+
+secrets:
+  command:
+    enabled: true
+    command: "cat /opt/data/secrets/brain_mcp.env 2>/dev/null || true"
+    helper_timeout_seconds: 3

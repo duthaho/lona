@@ -993,6 +993,13 @@ class Case(unittest.TestCase):
         def ingest(service, token):
             captured.append(service.inbound(inbound()))
             service.tick()
+            # Check the foreground distill before main starts the worker, which
+            # may legitimately process a newly queued practice job as well.
+            self.assertEqual(len(self.calls), 1)
+            self.assertEqual(
+                self.calls[0]["model"], config["fallback_providers"][0]["model"]
+            )
+            self.assertIn("retrieval", self.sent[-1])
             return Mock()
 
         def llm(*args, **kwargs):
@@ -1015,15 +1022,10 @@ class Case(unittest.TestCase):
                 main()
             api.assert_called_once()
             mcp.assert_called_once()
-            self.assertEqual(len(self.calls), 1)
-            self.assertEqual(
-                self.calls[0]["model"], config["fallback_providers"][0]["model"]
-            )
             restored = Store(root)
             try:
                 source = restored.source(captured[0]["source_id"])
                 self.assertEqual(source["status"], "distilled")
-                self.assertIn("retrieval", self.sent[-1])
             finally:
                 restored.close()
         finally:

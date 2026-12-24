@@ -60,12 +60,45 @@ put container_image sha256:OLD
 put pull_id sha256:NEW
 put status restarting                       # crash-loop: canary fails fast
 mkdir -p data/hermes; echo pre-update > data/hermes/state.txt
+mkdir -p data/hermes/secrets
+chmod 700 data/hermes/secrets
+printf 'BRAIN_MCP_TOKEN=before-update-fixture\n' > data/hermes/secrets/brain_mcp.env
+chmod 600 data/hermes/secrets/brain_mcp.env
+printf 'BRAIN_MCP_TOKEN=refreshed-fixture\n' > "$DOCKER_STATE/refreshed_secret"
 touch "$DOCKER_STATE/corrupt_on_up"         # the bad image corrupts state on up
 rc=0; scripts/selfupdate.sh hermes >/dev/null 2>&1 || rc=$?
 assert_eq 4 "$rc" "(rollback exit 4)"
 assert_eq sha256:OLD "$(img)" "(container rolled back to old image)"
 assert_eq pre-update "$(cat data/hermes/state.txt)" "(data restored from pre-update backup)"
 assert_contains "$(cmdlog)" "tag sha256:OLD" "(old image retagged onto the ref)"
+[ -f data/hermes/secrets/brain_mcp.env ] || fail 'rollback lost live Brain credential'
+printf 'BRAIN_MCP_TOKEN=refreshed-fixture\n' > expected-secret.private
+cmp expected-secret.private data/hermes/secrets/brain_mcp.env || fail 'rollback lost latest secret'
+assert_eq 600 "$(stat -c '%a' data/hermes/secrets/brain_mcp.env)" '(secret stays private)'
+assert_eq 700 "$(stat -c '%a' data/hermes/secrets)" '(secret directory stays private)'
+
+# Unsafe live secret paths abort restoration instead of traversing/copying links.
+mkdir -p secret-outside
+chmod 700 secret-outside
+cp data/hermes/secrets/brain_mcp.env secret-outside/brain_mcp.env
+rm -rf data/hermes/secrets
+ln -s "$SANDBOX/secret-outside" data/hermes/secrets
+reset
+put container_image sha256:OLD; put pull_id sha256:NEW; put status restarting
+rc=0; scripts/selfupdate.sh hermes >/dev/null 2>&1 || rc=$?
+assert_eq 5 "$rc" '(symlinked secret directory refuses rollback)'
+[ -L data/hermes/secrets ] || fail 'unsafe live directory was replaced'
+cmp expected-secret.private secret-outside/brain_mcp.env || fail 'linked target modified'
+rm data/hermes/secrets
+mkdir -m 700 data/hermes/secrets
+ln -s "$SANDBOX/secret-outside/brain_mcp.env" data/hermes/secrets/brain_mcp.env
+reset
+put container_image sha256:OLD; put pull_id sha256:NEW; put status restarting
+rc=0; scripts/selfupdate.sh hermes >/dev/null 2>&1 || rc=$?
+assert_eq 5 "$rc" '(symlinked secret file refuses rollback)'
+[ -L data/hermes/secrets/brain_mcp.env ] || fail 'unsafe live file was replaced'
+cmp expected-secret.private secret-outside/brain_mcp.env || fail 'linked target modified'
+rm data/hermes/secrets/brain_mcp.env
 
 # (5) first-ever deploy — no baseline → plain update, no canary/rollback
 reset
