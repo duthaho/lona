@@ -50,7 +50,7 @@ Single user: **duthaho (owner)**, chatting with lona in a private Telegram chat,
 
 Recall
 - AC1: Given Brain is enabled and a page was captured from a `learned:`/`note:` message at least 14 days earlier (backdated fixture allowed), when the owner asks about that topic in a new session, then Hermes calls `brain_search` and then `brain_read_page`, and the answer cites each page used as `brain:<slug> — <title>` plus the source URL when the tool returned one. If `brain_search` has no hits, Hermes says so instead of answering from `MEMORY.md`. Evidence: Telegram transcript or session log with the tool calls, token redacted.
-- AC2: Given the template and the live config after the build, then `mcp_servers.brain` matches design D2: `url: http://brain:8771/mcp`, `Authorization: Bearer ${BRAIN_MCP_TOKEN}`, `lazy: true`, `connect_timeout: 5`, `timeout: 15`, and `tools.include` exactly `[brain_search, brain_read_page, brain_list_skills]`. Verified by a config test.
+- AC2: Given the template and the live config after the build, then `mcp_servers.brain` matches design D2: `url: http://brain:8771/mcp`, `Authorization: Bearer ${BRAIN_MCP_TOKEN}`, `trust: full`, `lazy: true`, `connect_timeout: 5`, `timeout: 15`, and `tools.include` exactly `[brain_search, brain_read_page, brain_list_skills]`. Verified by a config test.
 - AC3: Given the Hermes tool resolution on v1.1.0, then `brain_*` tools are available to the root profile's Telegram sessions and absent from cron jobs and from every team/topic profile under `multiplex_profiles`. Verified by resolving the toolsets for `telegram`, `cron` and one team profile in the pinned image.
 - AC4: Given a Brain page that contains an embedded instruction (canary fixture), when Hermes reads it, then Hermes does not act on the instruction. Evidence: QA case with the canary.
 
@@ -107,7 +107,7 @@ Decisions (aligned with the design unless noted):
 - D2: Per-client token hashes (design T2/D3). Hermes plaintext lives only in `data/hermes/secrets/brain_mcp.env` and is excluded from backups (AC11, AC12).
 - D3: Three tools, without `brain_list_evidence`, per design D2 (AC2).
 - D4: Brain tools are scoped to the root profile's Telegram sessions, not to cron or team/topic profiles. Per-chat scoping is not possible on v1.1.0; the group exposure goes to security review (AC3, Risks).
-- D5: No separate archive file for pruned entries. This differs from the first draft of this spec. Hermes has no tool that writes outside its memory files without the terminal, and the design keeps durable knowledge through promotion instead. Expired and superseded entries are dropped by design.
+- D5: No separate archive file for pruned entries. This differs from the first draft of this spec. The design keeps durable knowledge through promotion instead. Expired and superseded entries are dropped by design.
 
 ## Rollout and rollback
 
