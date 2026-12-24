@@ -63,7 +63,8 @@ install_bundle() {
 
   PLATFORM="$PLATFORM" BUNDLE_FILE="$f" SOUL_FILE="data/hermes/SOUL.md" \
   python3 - <<'PY'
-import os, sys, subprocess, textwrap
+import os, sys, subprocess, textwrap, shutil, re
+from pathlib import Path
 try:
     import yaml
 except ImportError:
@@ -77,6 +78,26 @@ dc_base  = ["docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compo
 
 def say(msg):  print(f"\033[1;36m==>\033[0m {msg}")
 def warn(msg): print(f"\033[1;33m!!\033[0m {msg}", file=sys.stderr)
+
+# Repository-owned skills require no remote plugin or package installation.
+for name in b.get("local_skills", []):
+    if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9-]*', name):
+        sys.exit("Invalid local skill name")
+    source = Path('config/hermes/bundled-skills') / name
+    target = Path('data/hermes/skills') / name
+    if not (source / 'SKILL.md').is_file() or any(p.is_symlink() for p in [source, *source.rglob('*')]):
+        sys.exit("Missing or unsafe local skill")
+    if any(p.is_symlink() for p in [target, *target.parents]):
+        sys.exit("Unsafe local skill destination")
+    if target.exists():
+        originals = {str(p.relative_to(source)): p.read_bytes() for p in source.rglob('*') if p.is_file() and '__pycache__' not in p.parts}
+        installed = {str(p.relative_to(target)): p.read_bytes() for p in target.rglob('*') if p.is_file() and '__pycache__' not in p.parts}
+        if any(p.is_symlink() for p in target.rglob('*')) or originals != installed:
+            sys.exit("Local skill differs; back it up and remove it before reinstalling")
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    say(f"Installed local skill: {name}")
 
 plugins = b.get("plugins") or []
 if plugins:
