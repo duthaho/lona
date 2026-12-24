@@ -120,8 +120,8 @@ of Codex OAuth and the OpenRouter ingest/distillation path: no new model provide
 or paid API is added. Its file-only credential is excluded from manual/pre-update
 backups and must be re-provisioned after restore. See the
 [Brain recall guide](../apps/brain/README.md#hermes-recall-and-hot-memory-duth-301)
-for the pending dashboard serialization fix, single-owner gating, cron monitoring
-and the memory promotion policy.
+for the accepted authenticated-dashboard residual, single-owner gating, cron
+monitoring and the memory promotion policy.
 
 **Fallback privacy (R2):** on quota/auth/provider failure, chat content is sent
 to the configured OpenRouter free providers. They may log it or use it for

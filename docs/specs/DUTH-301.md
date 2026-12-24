@@ -92,6 +92,13 @@ Review
 - **Group and multi-user exposure (decided at plan, see Threat model):** MCP servers are selected per platform and profile, so every Telegram session on the root profile gets the Brain tools. That includes groups, the DMs of other ids in `TELEGRAM_ALLOWED_USERS`, and every member of a chat in `TELEGRAM_GROUP_ALLOWED_CHATS`. A Brain answer given in a group is also visible to the whole group. Mitigated by the deploy gate in the Threat model.
 - **Agent can read its own secret (design R1):** with `file`/`terminal` toolsets and the `/opt/data` mount, a prompt-injected Hermes could read `secrets/brain_mcp.env`, as it can already read `data/hermes/.env`. The token grants only the read-only, redacted data Hermes already sees. The build verifies `*_TOKEN` stripping from terminal children and a `file` path deny on v1.1.0 (design Q1). Hoàng-Security accepts or requires the deny.
 - **Restore without token:** backups exclude `data/hermes/secrets/`, so after a restore Brain recall is off until the owner runs `brain-token --client hermes`. Deploy warns about it.
+- **Authenticated dashboard exposure (Low, accepted by Hoàng-Security):** the authenticated dashboard already has owner-equivalent secret reveal access. The native config round-trip must preserve the exact reference; unauthenticated config access must return 401; doctor/deploy warn for a non-loopback dashboard bind. No derived image is added.
+
+  Câu Risks được Hoàng-Security đề xuất (giữ nguyên văn):
+  > Dashboard đã xác thực của Hermes v1.1.0 trả bearer Brain đã resolve qua `GET /api/config`. Chấp nhận ở mức Low vì dashboard vốn reveal được secret trong `.env`, chỉ bind loopback và bắt buộc basic auth. Đã báo upstream.
+
+  **Upstream status correction:** the final sentence above is proposed wording for after submission. Currently the report is drafted in `docs/verification/DUTH-301-upstream-report.md` and has **not been sent**; duthaho will approve or submit it. No external report is claimed by this build.
+
 - **Cron per-job exposure (Low, accepted by Hoàng-Security):** v1.1.0 per-job `enabled_toolsets` can override the default cron restriction. A job created by the owner or through injection may retain Brain for one `DOCTOR_CRON_SCHEDULE` interval (default six hours) before notification, assuming scheduled doctor and Telegram are healthy. `doctor` uses the real pinned-image resolver, appends `BRAINCRON|<safe-job-id>|cron` after the primary result (rc=1), and notifies via the existing state machine. Deploy warns if monitoring is absent and does not rewrite jobs. SOUL requires `no_mcp` on per-job toolsets and forbids delivering Brain content outside the owner's DM. Notification detects exposure; owner remediation is still required.
 - **Shared rate limit (design R3):** Hermes and other clients share 60 requests/minute. 429 is handled as "Brain busy". Per-client limits are a follow-up only if QA sees starvation.
 - **Manual promotion step (design R2):** P1 needs the owner to send the `note:` block. Accepted for now; P3 is the follow-up.
@@ -151,7 +158,7 @@ Decisions. `security_review` will not pass without the deploy gate (1) and the c
    Sharing the root profile with other users while Brain is on is a risk-acceptance decision for duthaho, not something the build may do.
 2. **Agent can read its own token (R1/Q1), Low, accepted.** A `file` path deny is optional, because `terminal` can still `cat` the file. Required:
    - `BRAIN_MCP_TOKEN` is not in `terminal.env_passthrough`.
-   - The resolved header never appears in `hermes mcp list`, `hermes config show`, the dashboard, `doctor`, error logs or debug logs.
+   - The resolved header never appears in `hermes mcp list`, `hermes config show`, `doctor`, error logs or debug logs. Authenticated dashboard responses are excluded under the accepted Low residual described in Risks; unauthenticated access remains forbidden and config round-trips must preserve the placeholder.
    - `doctor` warns when `GROWTH_BRAIN_MCP_BIND` is not loopback.
 3. **Host rule and per-client digests, approved with conditions:**
    - **Host rule:**
@@ -187,16 +194,21 @@ Decisions. `security_review` will not pass without the deploy gate (1) and the c
    - There is no bypass of the shared limiter.
    - Scanners: `gitleaks detect`, `pip-audit`, `bandit`, `shellcheck deploy.sh`.
 
-### Build compatibility finding (rollout blocked)
+### Dashboard scope amendment (accepted by Hoàng-Security)
 
-Stock Hermes v1.1.0 `GET /api/config` returns an expanded MCP Authorization
-header. A private canary reproduces one token occurrence in the response; no
-canary value is logged. This violates Threat model (2). The proposed serializer
-patch in `docs/verification/DUTH-301-dashboard-config.patch` restores saved header
-references for dashboard serialization without changing transport resolution.
-It passes the same canary when mounted into an isolated v1.1.0 container, but no
-image/deploy override has been authorized or installed. Build PR #53 remains
-draft until that packaging/contract decision is made and tested.
+Authenticated dashboard sessions are owner-equivalent and excluded from the
+header non-disclosure condition. Stock v1.1.0 returns the resolved header in its
+authenticated config response; the native GET→PUT round-trip preserves the exact
+saved placeholder. Canary checks on live YAML, config backups and extracted
+backup members are zero. Unauthenticated GET returns 401 with no canary.
+Doctor and deploy warn on non-loopback `HERMES_DASHBOARD_BIND`.
+
+The requirement still covers CLI config/MCP output, doctor and error/debug logs.
+If a future version writes a literal bearer, doctor must report a non-OK issue
+with notify, sync/config must restore the placeholder, affected credentials must
+be rotated and docs must prohibit dashboard MCP edits. That conditional branch
+is not needed on the verified v1.1.0 round-trip. The candidate serializer patch
+is evidence for an upstream hardening request, never part of deploy.
 
 ### AC3 security amendment (approved after pinned-image probe)
 

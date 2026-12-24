@@ -517,12 +517,16 @@ PYTHONPATH=apps/brain python3 tests/brain_mcp_container_test.py lona-brain:test
 
 ## Hermes recall and hot memory (DUTH-301)
 
-**Rollout blocker:** stock Hermes v1.1.0's dashboard config handler returns the
-resolved MCP bearer value. The non-disclosure requirement therefore fails, even
-though terminal/execute_code stripping and profile isolation pass. PR #53 stays
-draft pending a reviewed image packaging decision. A proposed serializer fix is
-in `docs/verification/DUTH-301-dashboard-config.patch`; it is not installed by
-deploy. The setup commands below describe rollout after that blocker is closed.
+Hermes v1.1.0's authenticated dashboard config response includes the resolved
+Brain bearer. Security accepts this Low residual because the dashboard already
+provides owner-equivalent secret reveal access. Keep it on loopback with required
+authentication. Doctor and deploy warn on a non-loopback `HERMES_DASHBOARD_BIND`.
+Unauthenticated config requests return 401. The verified native config
+GET→PUT round-trip preserves `Bearer ${BRAIN_MCP_TOKEN}` on disk; config backups
+and tar members contain no token canary. If an upgraded version writes a literal,
+restore the placeholder and rotate the affected credential before backing up.
+The candidate patch is retained for an upstream hardening report and is never
+installed by deploy. The report draft awaits duthaho's approval/submission.
 
 Host setup requires Python 3 and PyYAML (also used by config sync). Use the pinned
 Hermes v1.1.0 image. On a fresh installation, provision a token before enabling

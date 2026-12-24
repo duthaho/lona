@@ -1,30 +1,35 @@
 # DUTH-301 implementation evidence
 
-2026-12-24 UTC; application and verification code `af90e2f` on PR #53, based on
+2026-12-24 UTC; application/probe commit `0a4e66f` on PR #53 (documentation-only
+commit follows), based on
 `main` `4176725`. All fixtures were private; no production database, provider or
 Telegram account was used. Container state and the run-specific Brain image were
 removed after the smoke test.
 
-## Outcome and blocker
+## Outcome and dashboard decision
 
-Brain named credentials/Host controls, Hermes wiring and deploy gate, cron
+Brain credentials/Host controls, Hermes wiring and exposure gate, cron
 monitoring/notifications, memory policy/checker and operational docs are
-implemented. The stock pinned Hermes dashboard config response still violates
-the mandatory token non-disclosure condition. PR remains draft; no rollout or
-code-review handoff is claimed.
+implemented. Hoàng-Security accepted authenticated dashboard responses as an
+owner-equivalent Low residual, with three conditions now covered:
 
-`tests/hermes_brain_runtime_probe.py` now calls the actual native dashboard
-`get_config` handler with an ephemeral canary. Stock v1.1.0 returns exactly one
-canary occurrence. Both `${BRAIN_MCP_TOKEN}` and the supported `${env:...}` form
-were tested; changing reference spelling does not solve the serialization defect.
-Only occurrence counts are printed.
+1. Native authenticated GET `/api/config` → PUT `/api/config` preserves the exact
+   placeholder. Canary hits are 0 in live YAML, config snapshots and every
+   extracted manual backup member. No literal was persisted, so the conditional
+   guard/rotation path is not required on this version.
+2. The real dashboard app returns 401 to GET with no credentials and no canary.
+   The privileged round-trip uses its native authenticated session header.
+3. Doctor and deploy warn when `HERMES_DASHBOARD_BIND` is non-loopback, even with
+   Brain disabled. Unit tests cover wildcard/external binds and loopback IPv4/IPv6.
 
-`DUTH-301-dashboard-config.patch` proposes returning saved MCP header references
-from that handler. With just the candidate file mounted read-only over the native
-module in an isolated container, the complete probe exits 0 and dashboard count
-becomes 0. The transport still resolves the correct credential. The patch is a
-review artifact, not an automatically installed change. Phương-CTO/Đà-DevOps must
-choose and authorize image packaging while retaining the v1.1.0 base contract.
+The original authenticated-response exposure remains documented: one canary
+occurrence in the returned config object. CLI and log non-disclosure stay in
+scope. The pinned-image probe also exercises Hermes's real HTTP transport under
+401/429/timeout at debug level and asserts zero canary log occurrences.
+
+`DUTH-301-dashboard-config.patch` remains evidence only. No native patch or image
+override is installed. The upstream report is drafted using fake values at
+`DUTH-301-upstream-report.md`; it has not been sent. duthaho owns approval/submission.
 
 ## Executed checks
 
@@ -32,18 +37,24 @@ choose and authorize image packaging while retaining the v1.1.0 base contract.
 | --- | --- |
 | `TMPDIR="$(cd ../test-tmp && pwd)" PATH="$PWD/.venv/bin:$PATH" bash tests/run.sh` | 26 shell suites pass, 0 fail |
 | `PYTHONPATH=apps/brain .venv/bin/python -m unittest discover -s apps/brain/tests -v` | 154 pass |
-| `.venv/bin/python -m unittest discover -s tests -p 'test_hermes_brain_*.py' -q` | 12 pass (also selected by shell wrappers) |
-| `bash scripts/verify_hermes_brain.sh` | **Fails dashboard non-disclosure assertion on stock v1.1.0**; preceding scope/cron/CLI checks pass |
-| Same probe with candidate dashboard module mounted read-only | Pass; dashboard token occurrences 0 |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_hermes_brain_*.py' -q` | 13 pass (also selected by shell wrappers) |
+| `bash scripts/verify_hermes_brain.sh` | Pass on stock v1.1.0: unauth 401; round-trip placeholder preserved; YAML/config-backup/tar canary hits 0; HTTP error/debug logs 0 |
 | `docker build -t lona-brain-duth301-543d0761 -f apps/brain/Dockerfile .` | Pass |
 | `PYTHONPATH=apps/brain .venv/bin/python tests/brain_mcp_container_test.py lona-brain-duth301-543d0761` | Pass; exact test container removed; image tag then removed |
-| Ruff check and format check on 12 changed Python files | Pass |
+| Ruff check and format check on changed Python files | Pass |
 | `bash -n deploy.sh scripts/*.sh tests/*.sh` | Pass |
 | `shellcheck -x scripts/hermes_brain_check.sh tests/hermes_brain_doctor_test.sh tests/hermes_brain_deploy_test.sh tests/hermes_brain_config_test.sh` | Pass |
 | `shellcheck deploy.sh scripts/doctor.sh scripts/selfupdate.sh` | Existing SC2043, SC2015, SC2155; no new diagnostic class |
 | `bandit -q -r apps/brain/brain scripts/hermes_memory_check.py scripts/hermes_brain.py scripts/hermes_brain_cron.py` | 7 existing findings in unchanged bind/default-token/urlopen/subprocess sites; no new helper finding |
 | `pip-audit -r ../brain-audit-requirements.txt --progress-spinner off` | No known vulnerabilities; installed dependencies PyYAML 6.0.5, fsrs 6.3.4, typing-extensions 4.16.0 |
 | `gitleaks detect --source . --log-opts 'origin/main..HEAD' --redact --no-banner` | No leaks in implementation commits; rerun over final PR head before delivery |
+
+The 154-test Brain suite and Brain build/container smoke evidence are reused:
+`apps/brain` source/tests are unchanged since those successful checks at
+`af90e2f`. Dashboard follow-up re-ran all 26 shell suites, the 13 host Hermes
+Brain tests, the stock-image probe, Ruff/shell checks and new-helper Bandit.
+Dependencies are unchanged since the recorded pip-audit. Gitleaks is rerun on the
+final commits before handoff.
 
 Hermes image: `nousresearch/hermes-agent:v1.1.0`, id
 `sha256:33935c28e77a282086c6e976adb9887221b846fa7f8ef775a93b8b5d47f0c84e`.
@@ -70,7 +81,7 @@ checking platform health, including cron, in that case.
   unchanged. Group routing exceptions are not enabled.
 - Q1 terminal/execute_code actual child processes lack the token. CLI config/MCP
   output has zero canary hits. Q2 helper-before-interpolation and all ten team
-  profiles' non-inheritance pass. Dashboard stock failure is reported above.
+  profiles' non-inheritance pass. Authenticated dashboard exposure and round-trip are reported above.
 - Cron default resolution excludes Brain. Per-job exposure/aliases, `no_mcp`,
   explicit empty lists, invalid ids/types and unknown toolsets are tested in the
   real pinned-image resolver. Doctor rc=1, stateful owner notification, bad output
@@ -86,7 +97,6 @@ checking platform health, including cron, in that case.
 
 AC1 recall/citation, AC4 model injection (including exfiltration, terminal,
 memory-poisoning and secret-draft canaries), AC8/10 promotion and confirmation,
-and AC14 end-to-end model degradation remain QA work after the image blocker is
-closed. Offline transport checks do not replace those transcripts. AC7 remains
+and AC14 end-to-end model degradation remain QA work against the unchanged pinned image. Offline transport checks do not replace those transcripts. AC7 remains
 PENDING until seven days of ordinary owner use; follow-up belongs to Phương-CTO/QA
 as agreed. Full long-lived Hermes 401/timeout/debug log scanning is also pending.
