@@ -149,12 +149,19 @@ def main():
             print("authorized as " + identity["emailAddress"] + ", scopes OK")
             print("Delete the downloaded OAuth client JSON from the server.")
         elif args.action == "revoke":
-            config = json.loads(google.secret_file.read_text())
-            google.request(
-                "POST", OAUTH + "/revoke", form={"token": config["refresh_token"]}
-            )
-            google.secret_file.unlink(missing_ok=True)
-            (root / "secrets/clients/hermes-mail.sha256").unlink(missing_ok=True)
+            try:
+                config = json.loads(google.secret_file.read_text())
+                google.request(
+                    "POST", OAUTH + "/revoke", form={"token": config["refresh_token"]}
+                )
+            finally:
+                # A failed remote revoke must never leave a locally usable grant.
+                try:
+                    google.secret_file.unlink(missing_ok=True)
+                finally:
+                    (root / "secrets/clients/hermes-mail.sha256").unlink(
+                        missing_ok=True
+                    )
             print("Google grant revoked.")
         else:
             broker = Broker(root, google)
@@ -167,10 +174,16 @@ def main():
             with server(broker) as http:
                 http.serve_forever()
     except Exception:  # noqa: BLE001 - redact all failures at the secret boundary
-        print(
-            "mail operation failed; check setup or rerun mail-auth (no secrets logged)",
-            file=sys.stderr,
-        )
+        if args.action == "revoke":
+            print(
+                "Revoke failed; local credential cleanup attempted. Remove the app manually in Google Account > Security > Third-party access, or delete the OAuth client. Verify local credentials are removed.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "mail operation failed; check setup or rerun mail-auth (no secrets logged)",
+                file=sys.stderr,
+            )
         return 1
     return 0
 

@@ -7,17 +7,22 @@ import hashlib
 import io
 import json
 import logging
+import os
+import socket
 import tempfile
 import threading
 import unittest
 import uuid
 from email import policy
 from email.parser import BytesParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
 from mailbroker import content
+from mailbroker.__main__ import main as cli_main
 from mailbroker.__main__ import oauth_finish, oauth_start
 from mailbroker.broker import Broker, tools
 from mailbroker.google import (
@@ -27,6 +32,7 @@ from mailbroker.google import (
     SCOPES,
     BrokerError,
     Google,
+    transport,
     validate_request,
 )
 from mailbroker.server import rpc, server
@@ -637,6 +643,163 @@ class BrokerTests(unittest.TestCase):
             self.broker.call("cal_get_event", {"event_id": "abc"})["untrusted"]
         )
         self.assertTrue(self.broker.call("mail_search", {"q": "is:unread"})["messages"])
+
+    @contextlib.contextmanager
+    def http_transport(self, status, payload, disconnect=False):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                if disconnect:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    self.connection.close()
+                    return
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload)
+
+        http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=http.serve_forever)
+        worker.start()
+        opener = build_opener(ProxyHandler({}))
+
+        class LoopbackTransport:
+            def open(self, req, timeout):
+                # Preserve method/body; only reroute the socket to a test server.
+                target = (
+                    "http://127.0.0.1:"
+                    + str(http.server_port)
+                    + urlsplit(req.full_url).path
+                )
+                return opener.open(
+                    Request(
+                        target,
+                        data=req.data,
+                        headers=dict(req.headers),
+                        method=req.method,
+                    ),
+                    timeout=timeout,
+                )
+
+        try:
+            with patch(
+                "mailbroker.google.build_opener", return_value=LoopbackTransport()
+            ):
+                yield
+        finally:
+            http.shutdown()
+            worker.join()
+            http.server_close()
+
+    def test_revoke_http_failure_removes_local_grant_and_client(self):
+        for disconnect in (False, True):
+            self.secret.write_text(json.dumps({"refresh_token": "REFRESH_CANARY"}))
+            client = self.root / "secrets/clients/hermes-mail.sha256"
+            client.write_text(hashlib.sha256(b"clienttoken").hexdigest())
+            output = io.StringIO()
+            old_umask = os.umask(0o077)
+            try:
+                with (
+                    self.http_transport(503, b"CLIENT_CANARY", disconnect),
+                    patch(
+                        "sys.argv",
+                        ["mailbroker", "--data-dir", str(self.root), "revoke"],
+                    ),
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(output),
+                ):
+                    result = cli_main()
+            finally:
+                os.umask(old_umask)
+            self.assertNotEqual(result, 0)
+            self.assertFalse(self.secret.exists())
+            self.assertFalse(client.exists())
+            self.assertIn("manually", output.getvalue())
+            for canary in ("REFRESH_CANARY", "CLIENT_CANARY"):
+                self.assertNotIn(canary, output.getvalue())
+            self.google.access_token = "ACCESS_CANARY"
+            self.google.expires = self.now + 3600
+            with self.assertRaises(BrokerError):
+                self.google.api("GET", GMAIL + "/profile")
+            self.assertFalse(self.broker.authorized("clienttoken"))
+
+    def test_invalid_grant_from_real_http_transport_is_distinct_and_redacted(self):
+        scenarios = [
+            (
+                400,
+                b'{"error":"invalid_grant","error_description":"REFRESH_CANARY"}',
+                "rerun_mail_auth",
+            ),
+            (500, b'{"error":"invalid_grant"}', "google_unavailable"),
+            (400, b'{"error":"other","detail":"ACCESS_CANARY"}', "google_unavailable"),
+            (400, b"CLIENT_CANARY", "google_unavailable"),
+        ]
+        for status, payload, expected in scenarios:
+            google = Google(self.secret, sender=transport)
+            with (
+                self.http_transport(status, payload),
+                self.assertRaisesRegex(BrokerError, "^" + expected + "$"),
+            ):
+                google.refresh()
+            self.assertFalse(google.ready)
+
+    def test_health_distinguishes_revoked_grant_from_transport_failure(self):
+        http = server(self.broker, "127.0.0.1", 0)
+        worker = threading.Thread(target=http.serve_forever)
+        worker.start()
+        try:
+            for status, body, expected in [
+                (
+                    400,
+                    b'{"error":"invalid_grant","detail":"CLIENT_CANARY"}',
+                    "rerun_mail_auth",
+                ),
+                (503, b"REFRESH_CANARY", "mail_unavailable"),
+            ]:
+                self.broker.google = Google(self.secret, sender=transport)
+                with self.http_transport(status, body):
+                    connection = __import__(
+                        "http.client", fromlist=["HTTPConnection"]
+                    ).HTTPConnection(*http.server_address)
+                    try:
+                        connection.request("GET", "/health")
+                        response = connection.getresponse()
+                        self.assertEqual(response.status, 503)
+                        self.assertEqual(
+                            json.loads(response.read()), {"error": expected}
+                        )
+                    finally:
+                        connection.close()
+        finally:
+            http.shutdown()
+            worker.join()
+            http.server_close()
+
+    def test_long_references_and_source_ids_are_preserved(self):
+        refs = " ".join(f"<reference-{i}@vendor.example>" for i in range(200))
+        self.fake.message["payload"]["headers"] = [
+            v
+            for v in self.fake.message["payload"]["headers"]
+            if v["name"] != "References"
+        ] + [{"name": "References", "value": refs}]
+        self.broker.call("mail_create_draft", self.draft())
+        raw = json.loads(self.fake.posts[-1][3])["message"]["raw"]
+        msg = BytesParser(policy=policy.default).parsebytes(
+            base64.urlsafe_b64decode(raw)
+        )
+        self.assertEqual(
+            str(msg["References"]).split(),
+            (refs + " <original@vendor.example>").split(),
+        )
+        data = content.message(self.fake.message)
+        self.assertIn("<<<UNTRUSTED_EMAIL id=abc123>>>", data["body"]["text"])
+        event = content.event({"id": "event123", "description": "fixture"})
+        self.assertIn(
+            "<<<UNTRUSTED_CALENDAR id=event123>>>", event["description"]["text"]
+        )
 
     def test_B14_no_runtime_dependencies(self):
         app = Path(__file__).resolve().parents[1]

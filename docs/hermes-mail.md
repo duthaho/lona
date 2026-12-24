@@ -50,6 +50,8 @@ Exactly these OAuth scopes are checked at startup and every refresh:
 **`gmail.compose` itself permits sending.** No Google scope offers drafts
 without send. Calendar writes are prevented by scope; Gmail writes other than
 creating drafts are prevented by token isolation and the six-operation broker.
+Defense-in-depth deny rules in the main gateway match only `mcp_*` tool names;
+built-in tools such as `patch` retain their pre-integration approval behavior.
 Docker/root users on the host, including the Multica runtime, remain trusted
 and can read the token (R6 option c, explicitly accepted by duthaho). Doctor
 lists Docker group members, including primary-group members, by name only.
@@ -74,7 +76,9 @@ rather than retry with a new UUID. Limits persist across restarts: 5 drafts per
 10 minutes and 30 per day. Audit entries contain operation, result, identifiers
 and recipient domains, never message bodies, search text or tokens.
 
-Mail/calendar fields are tagged `untrusted: true`, escaped and wrapped. The
+Mail/calendar fields are tagged `untrusted: true`, escaped and wrapped with
+the source message/event `id`. Reply References chains are preserved up to
+60,000 characters and folded by the MIME encoder; CR/LF remains rejected. The
 broker drops HTML scripts/styles/comments/hidden elements, attachment data,
 bidi/zero-width/tag controls, and bounds bodies and threads. The mail SOUL
 requires flagging embedded assistant instructions and drafting only at the
@@ -142,13 +146,15 @@ credentials and client hash, stops both mail services and rotates the client
 token. Normal `mail-token` rotation hot-reloads the broker digest and
 restarts an already-running mail gateway to refresh its cached MCP header; no
 manual operator restart is needed. Also revoke the bot token with BotFather `/revoke`. If remote revocation
-fails, the command fails and stops the services; manually remove the app in
+fails, the command fails, removes the local Google grant and client hash in `finally`, and stops
+the services; manually remove the app in
 Google Account → Security → Third-party access, or delete the Cloud OAuth client.
 Set `MAIL_ENABLED=false`, then `./deploy.sh hermes up` to keep mail stopped.
 
 `hermes update` builds the mail image from the selected `HERMES_IMAGE`, checks
-upstream hashes and runs the exact-tool-set gate. Capability drift fails the
-canary and rolls both gateway images back. Both gateways share the pinned base
+upstream hashes and runs the exact-tool-set gate before starting a candidate.
+Capability drift rejects the candidate and restores both gateway images;
+post-start health checks also remain in place. Both gateways share the pinned base
 but have independent homes. Rollback preserves the live mail `.env`, `secrets/`
 and Codex `auth.json` (including logout); broker secrets and state are untouched.
 The new broker SQLite table initializes idempotently; no existing application
@@ -182,7 +188,9 @@ bash -n deploy.sh scripts/*.sh tests/*.sh
 ```
 
 - B1–B14: `apps/mailbroker/tests/test_broker.py` uses a fake Google transport
-  and actual local HTTP requests. No Google account or network is used.
+  and actual local HTTP requests. OAuth `invalid_grant` and failed revocation
+  exercise the real urllib transport against a loopback HTTP server; no fake
+  error dictionaries bypass HTTP error handling. No Google account is used.
 - C1–C3/C5: static Compose membership/mount assertions plus disposable Docker
   DNS/TCP, non-root, filesystem and snapshot-export probes; all test stacks stop
   in `finally`. Inert caller commands preserve the real topology without
@@ -192,7 +200,10 @@ bash -n deploy.sh scripts/*.sh tests/*.sh
   inside the transactional updater, restoring both image references.
 - H1–H7: actual v1.1.0 MCP discovery, tool resolution and approvals handler;
   actual Telegram reply/clarify/standalone-cron methods with a fake Bot API
-  transport. The update gate runs offline before mail is accepted as healthy.
+  transport. H6 compares all 62 pinned built-ins across the twelve main/baseline/
+  profile configs with immutable pre-implementation main `1f75490`; its git
+  objects must be available (fetch history when using a shallow clone). The update
+  gate runs offline before candidate startup and after startup for health.
 - Q1–Q9 and the OAuth-consent screenshot require the human account. Offline
   tests do not replace them. Keep mail disabled until they pass.
 

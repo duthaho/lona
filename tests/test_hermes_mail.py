@@ -111,7 +111,7 @@ class MailConfigTests(unittest.TestCase):
         ]:
             cfg = yaml.safe_load(path.read_text())
             self.assertNotIn("mailbroker", cfg.get("mcp_servers", {}))
-            self.assertEqual(cfg["approvals"]["tools"]["*forward*"], "deny")
+            self.assertEqual(cfg["approvals"]["tools"]["mcp_*forward*"], "deny")
 
     def test_C4_backup_merge_secrets_absent(self):
         base, exported = self.root / "base.tar.gz", self.root / "broker.tar"
@@ -240,6 +240,15 @@ class MailConfigTests(unittest.TestCase):
                 expected,
             )
         self.assertTrue(model["networks"]["mail_internal"]["internal"])
+        for network in ("mailbroker_egress", "hermes_mail_egress"):
+            self.assertEqual(
+                model["networks"][network]["driver_opts"][
+                    "com.docker.network.driver.mtu"
+                ],
+                "1200",
+            )
+        self.assertEqual(services["hermes-mail"]["cap_drop"], ["ALL"])
+        self.assertIn("no-new-privileges:true", services["hermes-mail"]["security_opt"])
         for name in ("mailbroker", "hermes-mail"):
             self.assertFalse(services[name].get("ports"))
             self.assertFalse(services[name].get("env_file"))

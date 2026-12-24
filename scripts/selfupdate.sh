@@ -315,6 +315,7 @@ run_update() {
   # A failed recreate must not fall through to the canary (the old container
   # could still be up and pass it) — treat it like a failed canary.
   if { [ "$PLATFORM" != hermes ] || [ ! -f data/hermes/config.yaml ] || python3 scripts/hermes_baseline.py; } \
+      && { [ "$PLATFORM" != hermes ] || mail_gate; } \
       && dc up -d && canary_ok "$cname" \
       && { [ "$PLATFORM" != hermes ] || mail_canary; }; then
     say "$PLATFORM updated: $(short "$old_id") → $(short "$new_id") (canary passed)."

@@ -12,11 +12,28 @@ if ! python3 scripts/hermes_mail.py check >/dev/null 2>&1; then
   echo 'ERROR|mail-config|run-mail-setup-and-mail-token'; exit 0
 fi
 mdc() { docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile hermes --profile mail "$@"; }
-if mdc exec -T mailbroker python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8772/health',timeout=25).read()" >/dev/null 2>&1; then
-  echo 'OK|mailbroker|scope-set-exact-and-refresh-works'
-else
-  echo 'ERROR|mailbroker|mail-unavailable-rerun-mail-auth'
-fi
+health="$(mdc exec -T mailbroker python - 2>/dev/null <<'PY'
+import json,urllib.request,urllib.error
+try:
+    urllib.request.urlopen('http://127.0.0.1:8772/health',timeout=25).close()
+    print('OK')
+except urllib.error.HTTPError as error:
+    try:
+        data=json.loads(error.read(16384))
+        print('REAUTH' if data.get('error')=='rerun_mail_auth' else 'UNAVAILABLE')
+    except (ValueError,OSError):
+        print('UNAVAILABLE')
+    finally:
+        error.close()
+except OSError:
+    print('UNAVAILABLE')
+PY
+)" || health=UNAVAILABLE
+case "$health" in
+  OK) echo 'OK|mailbroker|scope-set-exact-and-refresh-works' ;;
+  REAUTH) echo 'ERROR|mailbroker|invalid-grant-rerun-mail-auth' ;;
+  *) echo 'ERROR|mailbroker|unavailable-check-network-and-config' ;;
+esac
 broker="$(mdc ps -q mailbroker 2>/dev/null)"
 # Use JSON in Python rather than template extensions that vary across engines.
 address="$(docker inspect "$broker" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin)[0]; print(next(v["IPAddress"] for k,v in d["NetworkSettings"]["Networks"].items() if k.endswith("_mail_internal")))' 2>/dev/null || true)"

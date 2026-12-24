@@ -330,27 +330,27 @@ approvals:
     - 'wget *--post*'
   tools:
     # DUTH-303: defense in depth, no mailbox tools or credentials here.
-    '*forward*': deny
-    '*reply_all*': deny
-    '*delete*': deny
-    '*trash*': deny
-    '*modify*': deny
-    '*label*': deny
-    '*spam*': deny
-    '*archive*': deny
-    '*draft*send*': deny
-    '*update_draft*': deny
-    '*event*create*': deny
-    '*event*update*': deny
-    '*event*delete*': deny
-    '*create_event*': deny
-    '*update_event*': deny
-    '*delete_event*': deny
-    '*respond*': deny
-    '*quick_add*': deny
-    '*insert*': deny
-    '*import*': deny
-    '*patch*': deny
+    'mcp_*forward*': deny
+    'mcp_*reply_all*': deny
+    'mcp_*delete*': deny
+    'mcp_*trash*': deny
+    'mcp_*modify*': deny
+    'mcp_*label*': deny
+    'mcp_*spam*': deny
+    'mcp_*archive*': deny
+    'mcp_*draft*send*': deny
+    'mcp_*update_draft*': deny
+    'mcp_*event*create*': deny
+    'mcp_*event*update*': deny
+    'mcp_*event*delete*': deny
+    'mcp_*create_event*': deny
+    'mcp_*update_event*': deny
+    'mcp_*delete_event*': deny
+    'mcp_*respond*': deny
+    'mcp_*quick_add*': deny
+    'mcp_*insert*': deny
+    'mcp_*import*': deny
+    'mcp_*patch*': deny
     '*send*': ask
     '*post*': ask
     '*push*': ask

@@ -91,8 +91,15 @@ def server(broker, host="0.0.0.0", port=8772):
                         ),
                     },
                 )
+            except BrokerError as error:
+                code = (
+                    "rerun_mail_auth"
+                    if str(error) == "rerun_mail_auth"
+                    else "mail_unavailable"
+                )
+                self.respond(503, {"error": code})
             except Exception:  # noqa: BLE001 - redact all failures at the secret boundary
-                self.respond(503, {"error": "mail_unavailable_rerun_mail_auth"})
+                self.respond(503, {"error": "mail_unavailable"})
 
         def do_POST(self):
             if self.path != "/mcp":

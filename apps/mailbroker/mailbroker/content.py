@@ -23,10 +23,16 @@ def clean(value: str, limit=20_000) -> str:
     )
 
 
-def untrusted(value: str, kind="EMAIL", limit=20_000) -> dict:
+def untrusted(value: str, kind="EMAIL", limit=20_000, source_id=None) -> dict:
+    marker_id = (
+        re.sub(r"[^A-Za-z0-9_-]", "", str(source_id))[:256]
+        if source_id is not None
+        else ""
+    )
+    identity = f" id={marker_id}" if marker_id else ""
     return {
         "untrusted": True,
-        "text": f"<<<UNTRUSTED_{kind}>>>\n{clean(value, limit)}\n<<<END_UNTRUSTED_{kind}>>>",
+        "text": f"<<<UNTRUSTED_{kind}{identity}>>>\n{clean(value, limit)}\n<<<END_UNTRUSTED_{kind}>>>",
     }
 
 
@@ -131,12 +137,16 @@ def message(message: dict, *, full=True, budget=20_000) -> dict:
     values = headers(message)
     out = {"untrusted": True, "id": message["id"], "threadId": message["threadId"]}
     for name in ("from", "to", "subject", "date"):
-        out[name] = untrusted(values.get(name, ""), limit=2000)
-    out["snippet"] = untrusted(message.get("snippet", ""), limit=2000)
+        out[name] = untrusted(values.get(name, ""), limit=2000, source_id=message["id"])
+    out["snippet"] = untrusted(
+        message.get("snippet", ""), limit=2000, source_id=message["id"]
+    )
     out["labelIds"] = [clean(label, 100) for label in message.get("labelIds", [])[:100]]
     if full:
         out["body"] = untrusted(
-            body_text(message.get("payload", {}), budget), limit=budget
+            body_text(message.get("payload", {}), budget),
+            limit=budget,
+            source_id=message["id"],
         )
     return out
 
@@ -155,15 +165,18 @@ def event(data: dict) -> dict:
         "attendees",
     ):
         if name in data:
-            out[name] = wrap_fields(data[name])
+            out[name] = wrap_fields(data[name], data["id"])
     return out
 
 
-def wrap_fields(value):
+def wrap_fields(value, source_id=None):
     if isinstance(value, str):
-        return untrusted(value, "CALENDAR")
+        return untrusted(value, "CALENDAR", source_id=source_id)
     if isinstance(value, dict):
-        return {clean(k, 100): wrap_fields(v) for k, v in list(value.items())[:100]}
+        return {
+            clean(k, 100): wrap_fields(v, source_id)
+            for k, v in list(value.items())[:100]
+        }
     if isinstance(value, list):
-        return [wrap_fields(v) for v in value[:100]]
+        return [wrap_fields(v, source_id) for v in value[:100]]
     return value

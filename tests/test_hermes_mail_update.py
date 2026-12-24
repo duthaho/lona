@@ -110,7 +110,7 @@ sys.exit(1)
             final = json.loads(state.read_text())
             self.assertEqual(final["main_running"], "main-old")
             self.assertEqual(final["mail_running"], "mail-old")
-            self.assertEqual(final["up"], 2)
+            self.assertEqual(final["up"], 1)
             self.assertIn("terminal", result.stderr)  # actual H1 assertion
             for secret in ("CLIENT_CANARY", "BOT_CANARY"):
                 self.assertNotIn(secret, result.stdout + result.stderr)
@@ -118,7 +118,7 @@ sys.exit(1)
                 "CLIENT_CANARY", (home / "secrets/mailbroker.env").read_text()
             )
             print(
-                "C6: image with extra terminal tool failed real H1; updater rolled both images back"
+                "C6: image with extra terminal tool failed real H1; updater rejected before candidate start; both previous images restored"
             )
 
 

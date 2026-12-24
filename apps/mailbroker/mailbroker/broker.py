@@ -345,9 +345,8 @@ class Broker:
                 if not re.fullmatch(r"<[^<>\s]+@[^<>\s]+>", message_id):
                     raise BrokerError("invalid_original_headers")
                 msg["In-Reply-To"] = message_id
-                msg["References"] = header(
-                    fields.get("references", "") + " " + message_id
-                ).strip()
+                references = header(fields.get("references", ""), limit=60_000)
+                msg["References"] = (references + " " + message_id).strip()
                 thread_id = identifier(original["threadId"])
                 recipients = [to]
             else:

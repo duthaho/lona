@@ -106,7 +106,20 @@ def transport(method: str, url: str, headers: dict, body: bytes | None) -> dict:
             if not isinstance(result, dict):
                 raise BrokerError("google_unavailable")
             return result
-    except (HTTPError, URLError, ValueError, TimeoutError, OSError):
+    except HTTPError as error:
+        # Only the fixed OAuth error enum crosses this boundary, never its body.
+        try:
+            if url == OAUTH + "/token" and error.code == 400:
+                try:
+                    detail = json.loads(error.read(16_384))
+                except (ValueError, OSError):
+                    detail = None
+                if isinstance(detail, dict) and detail.get("error") == "invalid_grant":
+                    raise BrokerError("rerun_mail_auth") from None
+        finally:
+            error.close()
+        raise BrokerError("google_unavailable") from None
+    except (URLError, ValueError, TimeoutError, OSError):
         # Never propagate Google bodies, URLs, headers or exception reprs.
         raise BrokerError("google_unavailable") from None
 
@@ -130,6 +143,8 @@ class Google:
             body = json.dumps(payload).encode()
         try:
             return self.sender(method, url, headers, body)
+        except BrokerError:
+            raise
         except Exception:  # noqa: BLE001 - redact all failures at the secret boundary
             raise BrokerError("google_unavailable") from None
 

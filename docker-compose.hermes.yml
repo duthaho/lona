@@ -142,6 +142,8 @@ services:
       args:
         HERMES_IMAGE: ${HERMES_IMAGE:-nousresearch/hermes-agent:v1.1.0}
     image: lona/hermes-mail:local
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     init: true
     restart: unless-stopped
     user: "${HERMES_UID:-1000}:${HERMES_GID:-1000}"
@@ -167,5 +169,9 @@ networks:
 
   mail_internal:
     internal: true
-  mailbroker_egress: {}
-  hermes_mail_egress: {}
+  mailbroker_egress:
+    driver_opts:
+      com.docker.network.driver.mtu: "${DOCKER_MTU:-1200}"
+  hermes_mail_egress:
+    driver_opts:
+      com.docker.network.driver.mtu: "${DOCKER_MTU:-1200}"
