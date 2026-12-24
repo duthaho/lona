@@ -76,7 +76,7 @@ env_val() {
   local value
   value="$(grep -E "^$1=" .env 2>/dev/null | head -1 | cut -d= -f2- || true)"
   case "$1" in
-    GROWTH_BRAIN_ENABLED|HERMES_IMAGE)
+    GROWTH_BRAIN_ENABLED|MAIL_ENABLED|MAIL_TELEGRAM_OWNER_ID|MAILBROKER_UID|HERMES_UID|HERMES_GID|CHIEF_BRIEFING_TIME|CHIEF_TIMEZONE|HERMES_IMAGE)
       value="${value#"${value%%[![:space:]]*}"}"
       value="${value%"${value##*[![:space:]]}"}"
       case "$value" in
@@ -380,9 +380,10 @@ dc() {
   case "$PLATFORM" in
     multica) docker compose -f docker-compose.multica.yml --profile "$PLATFORM" "$@" ;;
     hermes)
-      local brain_profile=()
+      local brain_profile=() mail_profile=()
       [ "$(env_val GROWTH_BRAIN_ENABLED)" != true ] || brain_profile=(--profile brain)
-      docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile "$PLATFORM" "${brain_profile[@]}" "$@"
+      [ "$(env_val MAIL_ENABLED)" != true ] || mail_profile=(--profile mail)
+      docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile "$PLATFORM" "${brain_profile[@]}" "${mail_profile[@]}" "$@"
       ;;
     *) docker compose --profile "$PLATFORM" "$@" ;;
   esac
@@ -503,7 +504,15 @@ next_steps() {
   esac
 }
 
+source scripts/hermes_mail.sh
+
 case "$ACTION" in
+  mail-setup|mail-sync|mail-token|mail-auth|mail-cli|mail-revoke)
+    [ "$PLATFORM" = hermes ] || die "mail actions require Hermes."
+    require_docker
+    ensure_env
+    mail_action "$@"
+    ;;
   brain-token)
     [ "$PLATFORM" = hermes ] || die "brain-token requires Hermes."
     command -v python3 >/dev/null 2>&1 || die "brain-token requires Python 3."
@@ -527,7 +536,15 @@ case "$ACTION" in
       dc pull "$PLATFORM"
       # Persist selection before the gateway loads plugins on its first start.
       sync_brain_plugin
+      if mail_enabled; then
+        python3 scripts/hermes_mail.py check || die 'Complete mail setup before enabling mail.'
+        mail_dc build hermes-mail mailbroker
+        mail_gate || die 'Mail capability/preview gate failed; mail was not started.'
+      else
+        mail_dc stop hermes-mail mailbroker >/dev/null 2>&1 || true
+      fi
       dc up -d --build
+      mail_briefing
       bash scripts/hermes_brain_check.sh --warn
     else
       dc pull "$PLATFORM"
@@ -714,6 +731,7 @@ PY
     f="backups/${PLATFORM}-$(date +%Y%m%d-%H%M%S).tar.gz"
     paths=("data/$PLATFORM")
     [ "$PLATFORM" = hermes ] && [ -d data/cohub ] && paths+=("data/cohub")
+    [ "$PLATFORM" = hermes ] && [ -d data/hermes-mail ] && paths+=("data/hermes-mail")
     if [ "$PLATFORM" = hermes ] && [ -d data/brain ]; then
       paths+=("data/brain")
       if [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ] && is_running; then
@@ -724,9 +742,10 @@ PY
     # Exit 1 = "file changed as we read it" — expected while the gateway is
     # live (SQLite WAL churn); the archive is still usable. Exit ≥2 is fatal.
     rc=0
-    (umask 077; tar czf "$f" --warning=no-file-changed --exclude='data/hermes/secrets' "${paths[@]}") || rc=$?
+    (umask 077; tar czf "$f" --warning=no-file-changed --exclude='data/hermes/secrets' --exclude='data/hermes-mail/secrets' --exclude='data/hermes-mail/.env' --exclude='data/mailbroker/secrets' "${paths[@]}") || rc=$?
     chmod 600 "$f"
     [ "$rc" -le 1 ] || die "Backup failed (tar exit $rc)"
+    if [ "$PLATFORM" = hermes ]; then mail_export_backup "$f" || die 'Mail backup export failed.'; fi
     say "Backup written: $f"
     ;;
   cli)

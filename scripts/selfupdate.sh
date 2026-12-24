@@ -46,7 +46,7 @@ env_val() {
   local value
   value="$(grep -E "^$1=" .env 2>/dev/null | head -1 | cut -d= -f2- || true)"
   case "$1" in
-    GROWTH_BRAIN_ENABLED|HERMES_IMAGE)
+    GROWTH_BRAIN_ENABLED|MAIL_ENABLED|MAIL_TELEGRAM_OWNER_ID|MAILBROKER_UID|HERMES_UID|HERMES_GID|CHIEF_BRIEFING_TIME|CHIEF_TIMEZONE|HERMES_IMAGE)
       value="${value#"${value%%[![:space:]]*}"}"
       value="${value%"${value##*[![:space:]]}"}"
       case "$value" in
@@ -62,11 +62,14 @@ short() { local s="${1#sha256:}"; printf '%s' "${s:0:12}"; }
 
 dc() {
   if [ "$PLATFORM" = hermes ]; then
-    local brain_profile=()
+    local brain_profile=() mail_profile=()
     [ "$(env_val GROWTH_BRAIN_ENABLED)" != true ] || brain_profile=(--profile brain)
-    docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile "$PLATFORM" "${brain_profile[@]}" "$@"
+    [ "$(env_val MAIL_ENABLED)" != true ] || mail_profile=(--profile mail)
+    docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile "$PLATFORM" "${brain_profile[@]}" "${mail_profile[@]}" "$@"
   else docker compose --profile "$PLATFORM" "$@"; fi
 }
+
+source scripts/hermes_mail.sh
 
 # Resolve the image reference exactly as compose does: shell env → .env →
 # the compose default. Rollback retags the saved old image id onto this ref.
@@ -101,15 +104,17 @@ make_backup() {
   chmod 700 backups || return 1
   local f="backups/${PLATFORM}-$(date +%Y%m%d-%H%M%S)-preupdate.tar.gz" rc=0
   local paths=("data/$PLATFORM")
+  [ "$PLATFORM" = hermes ] && [ -d data/hermes-mail ] && paths+=("data/hermes-mail")
   if [ "$PLATFORM" = hermes ] && [ -d data/brain ]; then
     paths+=("data/brain")
     if [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ]; then
       dc exec -T brain brain snapshot >/dev/null || return 1
     fi
   fi
-  (umask 077; tar czf "$f" --warning=no-file-changed --exclude='data/hermes/secrets' "${paths[@]}" 2>/dev/null) || rc=$?
+  (umask 077; tar czf "$f" --warning=no-file-changed --exclude='data/hermes/secrets' --exclude='data/hermes-mail/secrets' --exclude='data/hermes-mail/.env' --exclude='data/mailbroker/secrets' "${paths[@]}" 2>/dev/null) || rc=$?
   [ ! -f "$f" ] || chmod 600 "$f"
   if [ "$rc" -le 1 ]; then
+    if [ "$PLATFORM" = hermes ]; then mail_export_backup "$f" || return 1; fi
     printf '%s' "$f"
     return 0
   fi
@@ -168,12 +173,20 @@ restore_backup() { # archive
       warn "No live Hermes secrets to preserve; re-provision Brain recall with ./deploy.sh hermes brain-token --client hermes after restore."
     fi
   fi
+  if [ "$PLATFORM" = hermes ] && [ -d "$tmp/data/hermes-mail" ]; then
+    python3 scripts/hermes_mail.py stage-restore --staging "$tmp" || return 1
+  fi
   rm -rf "data/$PLATFORM"
   mv "$tmp/data/$PLATFORM" "data/$PLATFORM"
   if [ "$PLATFORM" = hermes ] && [ -d "$tmp/data/brain" ]; then
     rm -rf data/brain
     mv "$tmp/data/brain" data/brain
   fi
+  if [ "$PLATFORM" = hermes ] && [ -d "$tmp/data/hermes-mail" ]; then
+    rm -rf data/hermes-mail
+    mv "$tmp/data/hermes-mail" data/hermes-mail
+  fi
+  # data/mailbroker (including live tokens and idempotency state) is untouched.
   rm -rf "$tmp"
 }
 
@@ -249,22 +262,32 @@ rollback() { # ref old_id backup
   dc stop >/dev/null 2>&1 || { warn "Cannot stop gateway — rollback aborted."; return 1; }
   restore_backup "$backup" || return 1
   docker tag "$old_id" "$ref" || return 1
+  if [ -n "${mail_old_id:-}" ]; then docker tag "$mail_old_id" lona/hermes-mail:local || return 1; fi
   dc up -d || return 1
   return 0
 }
 
 run_update() {
-  local ref cname old_id new_id backup=""
+  local ref cname old_id new_id backup="" mail_old_id="" mail_new_id=""
+  if [ "$PLATFORM" = hermes ] && mail_enabled; then
+    python3 scripts/hermes_mail.py check || die 'Mail config gate failed.'
+    mail_old_id="$(container_image_id "$(mail_dc ps -q hermes-mail)")"
+    [ -n "$mail_old_id" ] || mail_old_id="$(image_tag_id lona/hermes-mail:local)"
+  fi
   ref="$(image_ref)"
   cname="lona-$PLATFORM"
   old_id="$(container_image_id "$cname")"   # empty on a first-ever deploy
 
   say "Pulling configured image for $PLATFORM"
-  dc pull >/dev/null || die "Image pull failed for $PLATFORM — nothing changed."
+  dc pull --ignore-buildable >/dev/null || die "Image pull failed for $PLATFORM — nothing changed."
   new_id="$(image_tag_id "$ref")"
+  if [ "$PLATFORM" = hermes ] && mail_enabled; then
+    mail_dc build hermes-mail || die 'Mail patch hash gate failed; nothing recreated.'
+    mail_new_id="$(image_tag_id lona/hermes-mail:local)"
+  fi
 
   # No-op: the running container already runs the freshly-pulled image.
-  if [ -n "$old_id" ] && [ -n "$new_id" ] && [ "$old_id" = "$new_id" ]; then
+  if [ -n "$old_id" ] && [ -n "$new_id" ] && [ "$old_id" = "$new_id" ] && [ "$mail_old_id" = "$mail_new_id" ]; then
     [ "$QUIET" = 1 ] || say "$PLATFORM already up to date ($(short "$old_id"))."
     return 0
   fi
@@ -272,6 +295,7 @@ run_update() {
   # No rollback baseline (nothing was running) → plain update, no canary.
   if [ -z "$old_id" ]; then
     say "Recreating $PLATFORM"
+    if [ "$PLATFORM" = hermes ]; then mail_gate || die 'Mail capability gate failed.'; fi
     dc up -d || die "Recreate failed for $PLATFORM (no previous image to roll back to)."
     say "$PLATFORM updated (no previous image to canary against)."
     post_update_hooks
@@ -291,7 +315,8 @@ run_update() {
   # A failed recreate must not fall through to the canary (the old container
   # could still be up and pass it) — treat it like a failed canary.
   if { [ "$PLATFORM" != hermes ] || [ ! -f data/hermes/config.yaml ] || python3 scripts/hermes_baseline.py; } \
-      && dc up -d && canary_ok "$cname"; then
+      && dc up -d && canary_ok "$cname" \
+      && { [ "$PLATFORM" != hermes ] || mail_canary; }; then
     say "$PLATFORM updated: $(short "$old_id") → $(short "$new_id") (canary passed)."
     post_update_hooks
     [ "$NOTIFY" = 1 ] && notify updated "$old_id" "$new_id"

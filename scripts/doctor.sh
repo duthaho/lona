@@ -331,6 +331,9 @@ EOF
     checks="$(python3 scripts/hermes_subscription.py "$(config_file)" "${uid:-$(id -u)}")"
     [ -z "$checks" ] || results="$results$checks
 "
+    checks="$(bash scripts/hermes_mail_check.sh)"
+    [ -z "$checks" ] || results="$results$checks
+"
     checks="$(bash scripts/hermes_brain_check.sh)"
     [ -z "$checks" ] || results="$results$checks
 "
