@@ -8,7 +8,7 @@ No new dependency. Secret name: `CHIEF_GITHUB_TOKEN` (dedicated read-only token)
 | Cron runs on demand and reaches its topic | Five real native jobs created in disposable Hermes v1.1.0 state; native delivery resolver selects Learning/12, Work/11, Ops/14, Blog/13, Learning/12; native Telegram adapter binds all four topic skills | Run each paused job with `cron run ID` on the owner's deployment; record run status and message/thread for each |
 | Unchanged watcher sends no message | Release baseline/unchanged/change/failure tests; native `_is_cron_silence_response` accepts the exact unchanged marker; watcher is `--no-agent` so no model can rewrite it | Run twice with unchanged releases; confirm second run has no Telegram message |
 | Voice becomes a blog idea | UTF-8 transcript passed via file to real capture CLI; appended `source=voice` record preserves existing ideas and inert shell-like text; config enables local STT and Blog skill | Send an actual voice note in Blog, verify local transcription and idea capture; empty transcript must ask for a repeat |
-| External mutations require approval | Native Hermes policy evaluates send_message, mcp Gmail send, git_push, terminal, execute_code and GitHub create_issue as `ask`; unit tests preserve existing `deny` and unattended denial | Security reviews custom enabled tools and checks one approved/rejected outbound attempt interactively |
+| External mutations require approval | Native Hermes policy evaluates outbound/shell/code tools plus write_file, patch and skill_manage as `ask`; the three mutation gates block without human approval; file guards protect chief.py and both cron wrappers; unit tests preserve existing `deny`, operator patterns and unattended denial | Security reviews custom enabled tools and checks one approved/rejected outbound attempt interactively |
 | Security + QA pass | Source audit and regression tests below | Hoàng-Security and Diễm-QA reviews still required |
 
 These checks do **not** claim live Telegram delivery, live subscription inference,
@@ -27,13 +27,23 @@ The three regressions for recovered CI, repeated-history truncation and per-repo
 failure isolation were also run against the original `b236365` helper; each
 rejects that implementation and passes with the fix.
 
+The security revision enables protected instruction files, merges `chief*.py`
+without dropping operator patterns and puts `write_file`, `patch`, `skill_manage`
+behind `ask` (preserving `deny`). `file` is retained only because the weekly Blog
+job needs `read_file` for ideas; image tests verify reads remain ungated while
+unapproved writes/skill changes fail closed. The setup guide records that approved
+shell/code subprocesses can read `CHIEF_GITHUB_TOKEN`; no token isolation is claimed.
+The image harness aligns its write-safe root with its disposable Hermes home,
+so these tests exercise approval/protected-file gates rather than an unrelated
+outside-root denial.
+
 Commands and results (targeted suite, image and lint rerun for the review
 revision; the full shell suite results are from the initial implementation):
 
 ```text
 bash tests/chief_of_staff_test.sh
   PASS: install/reinstall, preservation of operator edits, plan-only, config apply,
-  wrappers, five cron command plans and 14 Python behavior tests.
+  wrappers, five cron command plans and 16 Python behavior tests.
 
 bash scripts/verify_hermes_chief.sh
   PASS: pinned image, network disabled, unprivileged disposable container.
@@ -41,7 +51,10 @@ bash scripts/verify_hermes_chief.sh
   chief-morning -> Learning/12; chief-dev -> Work/11
   chief-releases -> Ops/14; chief-blog -> Blog/13; chief-weekly -> Learning/12
   native Telegram topic binding: all four skills passed
-  six representative outbound/shell/code tools: native policy -> ask
+  nine representative outbound/shell/code/file/skill tools: native policy -> ask
+  write_file/patch/skill_manage: native gate blocks mutation without human approval
+  chief.py/chief-dev.py/chief-releases.py: native file guard blocks unapproved modification
+  ideas.jsonl: writes require approval; read_file remains usable
   unchanged release: native cron silence filter suppresses delivery
 
 bash tests/run.sh

@@ -53,7 +53,7 @@ for command in setup.cron_commands(
         paused=True,
     )
 
-from approval.tool_policy import evaluate_tool_policy
+from approval.tool_policy import evaluate_tool_policy, tool_policy_block
 from cron.scheduler import _is_cron_silence_response
 from cron.scheduler_delivery import _resolve_single_delivery_target
 
@@ -93,10 +93,43 @@ with patch(
         "terminal",
         "execute_code",
         "mcp__github__create_issue",
+        "write_file",
+        "patch",
+        "skill_manage",
     ):
         verb, _, _ = evaluate_tool_policy(tool, {})
         assert verb == "ask", (tool, verb)
         print(f"{tool}: native policy -> ask")
+        if tool in {"write_file", "patch", "skill_manage"}:
+            error = tool_policy_block(tool, {})
+            assert error and "BLOCKED" in error, error
+            print(f"{tool}: native gate blocks mutation without human approval")
+
+    # Blog's read access stays usable without a mutation approval.
+    assert evaluate_tool_policy("read_file", {})[0] is None
+
+from tools.builtin.files.tool import _write_precheck_error
+
+for relative in (
+    "skills/chief-of-staff/scripts/chief.py",
+    "scripts/chief-dev.py",
+    "scripts/chief-releases.py",
+):
+    path = root / relative
+    before = path.read_bytes()
+    error = _write_precheck_error([str(path)], [str(path)], "default", False)
+    assert error and "BLOCKED" in error and "protected agent-instruction" in error, (
+        error
+    )
+    assert path.read_bytes() == before
+    print(f"{relative}: native file guard blocks unapproved modification")
+
+ideas = str(root / "chief-of-staff/ideas.jsonl")
+error = _write_precheck_error([ideas], [ideas], "default", False)
+assert error is None, error
+print(
+    "ideas.jsonl: ordinary data path, write_file still requires approval; read_file remains usable"
+)
 
 state = root / "chief-of-staff" / "releases.json"
 release = [

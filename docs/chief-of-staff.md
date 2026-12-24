@@ -29,9 +29,15 @@ Without `--apply` this only validates and prints a plan. Repeat with `--apply`
 to merge topic skill bindings, enable local STT and write two fixed read-only
 pre-run scripts. Other topic entries, model settings, credentials and stricter
 deny rules are preserved. Cron tools become `web`, `file`, `skills` only;
-terminal/code execution and outbound mutation tools require interactive `ask`,
-with unattended approval still `deny`. This deliberately prevents automated
-shell delegation. Review custom MCP/plugin mutation tools before enabling them:
+`file` is retained because the weekly Blog job reads captured `ideas.jsonl`.
+`write_file`, `patch` and `skill_manage` explicitly require `ask`, along with
+terminal/code execution and outbound mutation tools. Unattended approval stays
+`deny`, so cron can read ideas but cannot rewrite code or mutate skills without
+a human. Interactive Blog capture through file tools now also requires approval.
+The helper enables `security.protected_instruction_files` and merges
+`chief*.py` into `security.protected_instruction_extra_patterns`, preserving
+operator patterns. This independently protects the helper and cron wrappers
+from file-tool rewrites. Review custom MCP/plugin mutation tools before enabling them:
 add an explicit `ask`/`deny` rule if their names do not match the installed
 send/post/push/email/create/update/delete/publish patterns. Existing `deny`
 rules remain stricter than `ask`.
@@ -46,6 +52,12 @@ fine-grained read-only token limited to the six repositories, with Metadata,
 Contents, Pull requests, Issues and Actions read permissions. Public release
 reads may work without a token, subject to lower rate limits. Restart Hermes
 after changing its secret environment. No new dependency or paid API is added.
+Hermes v1.1.0's `build_subprocess_env()` retains `CHIEF_GITHUB_TOKEN`: an approved
+`terminal` or `execute_code` call can read it, unlike some provider/bot keys that
+Hermes filters. Treat those approvals as access to the read-only repository
+credential. Keep the fine-grained token restricted to the six repos and required
+read permissions above; never include token/environment dumps in tool output,
+PR evidence or chat. The configuration does not claim subprocess token isolation.
 
 Local STT may require Hermes's faster-whisper dependency/model download on first
 use; provision it interactively using the pinned image's audio setup. No cloud

@@ -56,6 +56,14 @@ def configure(config, chat, threads):
         current.update(thread_id=threads[name], skill=skill)
     # Explicit local transcription avoids sending voice notes to a paid provider.
     result.setdefault("stt", {}).update(enabled=True, provider="local")
+    security = result.setdefault("security", {})
+    patterns = security.get("protected_instruction_extra_patterns", [])
+    if not isinstance(patterns, list) or any(not isinstance(p, str) for p in patterns):
+        raise ValueError("Protected instruction patterns must be a list of strings")
+    security["protected_instruction_files"] = True
+    security["protected_instruction_extra_patterns"] = list(
+        dict.fromkeys([*patterns, "chief*.py"])
+    )
     approvals = result.setdefault("approvals", {})
     if approvals.get("mode") != "manual":
         approvals["mode"] = "smart"
@@ -74,9 +82,14 @@ def configure(config, chat, threads):
         "*publish*",
         "terminal",
         "execute_code",
+        "write_file",
+        "patch",
+        "skill_manage",
     ):
         if rules.get(tool) != "deny":
             rules[tool] = "ask"
+    # Blog needs read_file for ideas.jsonl. The write and skill-mutation gates
+    # above require human approval, which is denied for unattended cron runs.
     result.setdefault("platform_toolsets", {})["cron"] = ["web", "file", "skills"]
     return result
 

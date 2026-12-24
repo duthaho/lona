@@ -114,6 +114,42 @@ class ChiefTests(unittest.TestCase):
             ):
                 setup.configure({}, chat, threads)
 
+    def test_cron_script_protection_preserves_operator_patterns_and_denies(self):
+        original = {
+            "security": {
+                "protected_instruction_files": False,
+                "protected_instruction_extra_patterns": ["operator-*.py"],
+                "redact_secrets": True,
+            },
+            "approvals": {"tools": {"skill_manage": "deny", "write_file": "allow"}},
+        }
+        saved = copy.deepcopy(original)
+        result = setup.configure(original, "123", THREADS)
+        self.assertEqual(original, saved)
+        self.assertEqual(result, setup.configure(result, "123", THREADS))
+        self.assertEqual(
+            result["security"]["protected_instruction_extra_patterns"],
+            ["operator-*.py", "chief*.py"],
+        )
+        self.assertTrue(result["security"]["protected_instruction_files"])
+        self.assertTrue(result["security"]["redact_secrets"])
+        self.assertEqual(result["approvals"]["tools"]["skill_manage"], "deny")
+        self.assertEqual(result["approvals"]["tools"]["write_file"], "ask")
+        self.assertEqual(result["approvals"]["tools"]["patch"], "ask")
+        self.assertIn("file", result["platform_toolsets"]["cron"])
+        self.assertEqual(
+            setup.configure({}, "123", THREADS)["approvals"]["tools"]["skill_manage"],
+            "ask",
+        )
+
+    def test_malformed_protected_patterns_fail_without_mutating_input(self):
+        for patterns in (None, "operator.py", ["operator.py", 1]):
+            original = {"security": {"protected_instruction_extra_patterns": patterns}}
+            saved = copy.deepcopy(original)
+            with self.subTest(patterns=patterns), self.assertRaises(ValueError):
+                setup.configure(original, "123", THREADS)
+            self.assertEqual(original, saved)
+
     def test_every_job_has_correct_delivery_and_skill(self):
         commands = setup.cron_commands(
             "123", THREADS, "Asia/Ho_Chi_Minh", "http://brain/reviews/"
