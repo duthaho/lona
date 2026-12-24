@@ -11,6 +11,7 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
@@ -24,6 +25,30 @@ chief = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(chief)
 
 THREADS = {"Work": 11, "Learning": 12, "Blog": 13, "Ops": 14}
+
+
+def ci_run(number, conclusion="failure", workflow=1, branch="main", attempt=1):
+    return {
+        "id": number,
+        "workflow_id": workflow,
+        "head_branch": branch,
+        "created_at": f"2026-12-24T00:{number // 60:02}:{number % 60:02}Z",
+        "run_attempt": attempt,
+        "name": "tests",
+        "html_url": f"https://github.com/run/{number}",
+        "conclusion": conclusion,
+    }
+
+
+def digest_fixture(runs, pulls=None, issues=None):
+    def fetch(path):
+        if "/pulls?" in path:
+            return pulls or []
+        if "/issues?" in path:
+            return issues or []
+        return {"workflow_runs": runs, "total_count": 5000}
+
+    return chief.dev_report(fetch, datetime(2026, 12, 24, tzinfo=UTC))
 
 
 class ChiefTests(unittest.TestCase):
@@ -197,12 +222,8 @@ class ChiefTests(unittest.TestCase):
                 ]
             return {
                 "workflow_runs": [
-                    {
-                        "name": "tests",
-                        "html_url": "https://github.com/run/1",
-                        "conclusion": "failure",
-                    },
-                    {"conclusion": "success"},
+                    ci_run(1),
+                    ci_run(2, "success", workflow=2),
                 ]
             }
 
@@ -214,6 +235,94 @@ class ChiefTests(unittest.TestCase):
             self.assertEqual([i["title"] for i in repo["stale_issues"]], ["Stale"])
             self.assertEqual(len(repo["failing_ci"]), 1)
             self.assertFalse(repo["truncated"])
+
+    def test_ci_recovered_run_does_not_report_historical_failure(self):
+        # Deliberately unordered; workflow and branch are independent even when
+        # workflow names match. Only the two current failures should survive.
+        runs = [
+            ci_run(1),
+            ci_run(4, branch="feature"),
+            ci_run(3, "success"),
+            ci_run(2, workflow=2),
+        ]
+        for repo in digest_fixture(runs).values():
+            self.assertEqual(
+                {(r["branch"], r["url"]) for r in repo["failing_ci"]},
+                {
+                    ("feature", "https://github.com/run/4"),
+                    ("main", "https://github.com/run/2"),
+                },
+            )
+
+    def test_ci_inflight_latest_run_suppresses_old_failure(self):
+        for conclusion in (None, "success", "cancelled", "skipped"):
+            with self.subTest(conclusion=conclusion):
+                for repo in digest_fixture([ci_run(2, conclusion), ci_run(1)]).values():
+                    self.assertEqual(repo["failing_ci"], [])
+
+    def test_ci_latest_rerun_attempt_wins_when_creation_time_matches(self):
+        failed = ci_run(1)
+        successful = {**failed, "run_attempt": 2, "conclusion": "success"}
+        for repo in digest_fixture([failed, successful]).values():
+            self.assertEqual(repo["failing_ci"], [])
+
+    def test_ci_full_history_page_is_not_truncated_after_grouping(self):
+        runs = [ci_run(i) for i in range(1, 100)] + [ci_run(100, "success")]
+        for repo in digest_fixture(runs).values():
+            self.assertFalse(repo["truncated"])
+            self.assertEqual(repo["failing_ci"], [])
+            self.assertIn("100 most recent runs", repo["ci_scope"])
+
+    def test_full_result_pages_still_signal_truncation(self):
+        pulls = [{"title": "PR", "html_url": "https://github.com/pr/1"}] * 100
+        issues = [
+            {
+                "title": "Issue",
+                "html_url": "https://github.com/issues/1",
+                "updated_at": "2026-01-01T00:00:00Z",
+            }
+        ] * 100
+        for runs, pr_page, issue_page in [
+            ([ci_run(i, workflow=i) for i in range(100)], [], []),
+            ([], pulls, []),
+            ([], [], issues),
+        ]:
+            with self.subTest(
+                runs=len(runs), pulls=len(pr_page), issues=len(issue_page)
+            ):
+                for repo in digest_fixture(runs, pr_page, issue_page).values():
+                    self.assertTrue(repo["truncated"])
+
+    def test_repo_read_failure_preserves_other_five_repos_without_leaking(self):
+        for endpoint in ("/pulls?", "/issues?", "/actions/runs?"):
+            for error in (
+                HTTPError("https://private.example/secret", 404, "sensitive", {}, None),
+                HTTPError("https://private.example/secret", 403, "sensitive", {}, None),
+                URLError("sensitive network details"),
+                ValueError("sensitive malformed response"),
+            ):
+                with self.subTest(endpoint=endpoint, error=type(error).__name__):
+
+                    def fetch(path, failure=error, failing_endpoint=endpoint):
+                        if (
+                            path.startswith("duthaho/lona/")
+                            and failing_endpoint in path
+                        ):
+                            raise failure
+                        if "/actions/runs?" in path:
+                            return {"workflow_runs": [ci_run(1)]}
+                        return []
+
+                    report = chief.dev_report(fetch)
+                    self.assertEqual(set(report), set(chief.REPOS))
+                    self.assertIn("error", report["lona"])
+                    if isinstance(error, HTTPError):
+                        self.assertEqual(report["lona"]["http_status"], error.code)
+                    for repo in chief.REPOS[1:]:
+                        self.assertNotIn("error", report[repo])
+                        self.assertEqual(len(report[repo]["failing_ci"]), 1)
+                    self.assertNotIn("sensitive", json.dumps(report))
+                    self.assertNotIn("private.example", json.dumps(report))
 
     def test_github_uses_get_and_refuses_redirects(self):
         with patch.object(chief.urllib.request, "build_opener") as opener:

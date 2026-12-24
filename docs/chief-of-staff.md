@@ -39,7 +39,9 @@ rules remain stricter than `ask`.
 The two pre-run scripts use Python stdlib HTTPS GET against the fixed GitHub API
 origin. They cannot execute repository contents or redirect the token elsewhere.
 Set **CHIEF_GITHUB_TOKEN** in the local secret environment already loaded by
-Hermes (never in a committed template, PR evidence or chat). Use a dedicated
+Hermes (never in a committed template, PR evidence or chat). **Provision this
+token only after DUTH-315 has merged**, as required by the baseline security
+review; confirm that prerequisite before granting access. Use a dedicated
 fine-grained read-only token limited to the six repositories, with Metadata,
 Contents, Pull requests, Issues and Actions read permissions. Public release
 reads may work without a token, subject to lower rate limits. Restart Hermes
@@ -87,8 +89,15 @@ checkpoint. GitHub errors must be reported as incomplete coverage, never silence
 The checkpoint advances before Telegram delivery: if delivery fails after a
 changed scan, inspect the saved cron output and resend the report manually.
 Do not run release scans concurrently. The dev digest bounds each endpoint to
-100 rows, labels full pages truncated and checks the oldest issues first for
-the 14-day stale threshold. It does not claim full history coverage.
+100 rows and checks the oldest issues first for the 14-day stale threshold.
+For CI, it selects the latest sampled run per `(workflow_id, head_branch)`
+before filtering failures. A newer success or in-flight run suppresses older
+failures. The `truncated` flag covers full PR/issue result pages or 100 distinct
+CI workflow/branch results, rather than 100 repeated historical runs. The
+`ci_scope` field explicitly limits CI findings to the recent sample; unseen
+branches/workflows outside it are not audited. A read error is reported against
+its repository (HTTP status when available), and healthy repositories still
+produce a digest. It does not claim full history coverage.
 
 In Blog, send an idea as text or voice. Gateway transcription passes text to
 the Blog skill, which captures an idea in

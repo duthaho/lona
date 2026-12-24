@@ -16,12 +16,24 @@ real audio transcription or private GitHub access. Owner chat/topic IDs, token,
 local whisper setup and an accessible Growth Brain review URL are required for
 those checks. Follow `docs/chief-of-staff.md`; no credentials go in evidence.
 
-Commands and results:
+The review revision adds regression coverage for a failed run superseded by a
+success, an in-flight replacement, independent workflows/branches, rerun
+attempts, 100 repeated historical runs versus full result pages, and per-repo
+404/403/network/malformed-response errors. Five healthy repositories still
+produce findings and exception text is withheld. CI remains explicitly scoped
+to the recent 100-run sample. The setup guide requires DUTH-315 to merge before
+provisioning `CHIEF_GITHUB_TOKEN`.
+The three regressions for recovered CI, repeated-history truncation and per-repo
+failure isolation were also run against the original `b236365` helper; each
+rejects that implementation and passes with the fix.
+
+Commands and results (targeted suite, image and lint rerun for the review
+revision; the full shell suite results are from the initial implementation):
 
 ```text
 bash tests/chief_of_staff_test.sh
   PASS: install/reinstall, preservation of operator edits, plan-only, config apply,
-  wrappers, five cron command plans and 8 Python behavior tests.
+  wrappers, five cron command plans and 14 Python behavior tests.
 
 bash scripts/verify_hermes_chief.sh
   PASS: pinned image, network disabled, unprivileged disposable container.
@@ -52,7 +64,9 @@ git diff --cached | docker run --rm -i --network none ghcr.io/gitleaks/gitleaks:
   PASS: no leaks found in staged changes.
 ```
 
-Known limits: GitHub endpoint pages are bounded/marked truncated. Watcher
+Known limits: GitHub endpoint pages are bounded; `truncated` counts distinct
+CI workflow/branch results after grouping, not repeated history rows. `ci_scope`
+states the recent-sample limitation separately. Watcher
 checkpoints advance before delivery; failed delivery needs a manual replay of
 saved cron output. Jobs are created manually once from printed commands, paused
 until validated; rerunning creation commands without inspecting existing IDs can

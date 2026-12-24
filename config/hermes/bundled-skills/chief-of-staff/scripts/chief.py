@@ -83,34 +83,59 @@ def release_report(state_path, fetch=github):
     return json.dumps(changed, ensure_ascii=False) if changed else "[SILENT]"
 
 
+def repo_report(repo, fetch, cutoff):
+    base = f"duthaho/{repo}"
+    pulls = fetch(f"{base}/pulls?state=open&per_page=100")
+    issues = fetch(f"{base}/issues?state=open&sort=updated&direction=asc&per_page=100")
+    runs = fetch(f"{base}/actions/runs?per_page=100")["workflow_runs"]
+    # Select before filtering conclusions: success or an in-flight replacement
+    # must suppress an older failure on the same workflow/branch. Sorting also
+    # handles fixtures or API responses whose rows arrive out of order.
+    latest = {}
+    for run in sorted(
+        runs,
+        key=lambda r: (r["created_at"], r.get("run_attempt", 1), r["id"]),
+        reverse=True,
+    ):
+        latest.setdefault((run["workflow_id"], run["head_branch"]), run)
+    return {
+        "pull_requests": [{"title": p["title"], "url": p["html_url"]} for p in pulls],
+        "failing_ci": [
+            {
+                "name": r["name"],
+                "branch": r["head_branch"],
+                "url": r["html_url"],
+                "conclusion": r["conclusion"],
+            }
+            for r in latest.values()
+            if r.get("conclusion")
+            in {"failure", "timed_out", "action_required", "startup_failure"}
+        ],
+        "stale_issues": [
+            {"title": i["title"], "url": i["html_url"]}
+            for i in issues
+            if "pull_request" not in i
+            and datetime.fromisoformat(i["updated_at"]) < cutoff
+        ],
+        "ci_scope": "Latest run per workflow/branch within the 100 most recent runs; not a full history audit.",
+        # Repeated history rows are not actionable coverage loss. Only
+        # flag a full result page after reducing CI to workflow/branch pairs.
+        "truncated": any(len(items) == 100 for items in (pulls, issues, latest)),
+    }
+
+
 def dev_report(fetch=github, now=None):
     cutoff = (now or datetime.now(UTC)) - timedelta(days=14)
     report = {}
     for repo in REPOS:
-        base = f"duthaho/{repo}"
-        pulls = fetch(f"{base}/pulls?state=open&per_page=100")
-        issues = fetch(
-            f"{base}/issues?state=open&sort=updated&direction=asc&per_page=100"
-        )
-        runs = fetch(f"{base}/actions/runs?per_page=100")["workflow_runs"]
-        report[repo] = {
-            "pull_requests": [
-                {"title": p["title"], "url": p["html_url"]} for p in pulls
-            ],
-            "failing_ci": [
-                {"name": r["name"], "url": r["html_url"], "conclusion": r["conclusion"]}
-                for r in runs
-                if r.get("conclusion")
-                in {"failure", "timed_out", "action_required", "startup_failure"}
-            ],
-            "stale_issues": [
-                {"title": i["title"], "url": i["html_url"]}
-                for i in issues
-                if "pull_request" not in i
-                and datetime.fromisoformat(i["updated_at"]) < cutoff
-            ],
-            "truncated": any(len(items) == 100 for items in (pulls, issues, runs)),
-        }
+        try:
+            report[repo] = repo_report(repo, fetch, cutoff)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            # A private/unavailable repo must not discard healthy repositories.
+            # Do not echo response bodies or exception text containing secrets.
+            report[repo] = {"error": "GitHub read failed; coverage incomplete."}
+            if isinstance(error, urllib.error.HTTPError):
+                report[repo]["http_status"] = error.code
     return report
 
 

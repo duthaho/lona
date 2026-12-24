@@ -27,8 +27,11 @@ never call a messaging tool to deliver it a second time.
 - `dev`: Pre-run script supplies open PRs, failed/error CI statuses and issues
   idle for at least 14 days for lona, duthaho.dev, talentflow, parley,
   video-editor, devenv. Summarize actionable items with URLs in Work. A bounded
-  API page is marked truncated; never claim it covers the entire repository.
-  Report authentication, network or rate-limit errors as incomplete coverage.
+  result page is marked truncated after reducing CI to the latest sampled run
+  per workflow and branch. CI is scoped to the 100 recent runs, not a complete
+  history audit; do not report failures superseded by success or in-flight runs.
+  Report each repository's `error` as incomplete coverage while still delivering
+  findings from healthy repositories; never render an error as "no issues".
 - `releases`: Pre-run script supplies changed releases and URLs. On the first
   successful scan it establishes a baseline. If stdout is exactly `[SILENT]`,
   respond with exactly `[SILENT]`, nothing else. Never treat a failed read as
