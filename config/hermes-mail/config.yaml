@@ -1,0 +1,361 @@
+model:
+  provider: openai-codex
+  default: gpt-6-sol
+fallback_providers: []
+agent:
+  max_turns: 20
+  api_max_retries: 1
+auxiliary:
+  compression:
+    provider: openai-codex
+    model: gpt-6-sol
+  title_generation:
+    provider: openai-codex
+    model: gpt-6-sol
+  vision:
+    provider: openai-codex
+    model: gpt-6-sol
+  approval:
+    provider: openai-codex
+    model: gpt-6-sol
+  review:
+    provider: openai-codex
+    model: gpt-6-sol
+  mcp:
+    provider: openai-codex
+    model: gpt-6-sol
+  memory_query_rewrite:
+    provider: openai-codex
+    model: gpt-6-sol
+  tts_audio_tags:
+    provider: openai-codex
+    model: gpt-6-sol
+  voice_chat:
+    provider: openai-codex
+    model: gpt-6-sol
+  triage_specifier:
+    provider: openai-codex
+    model: gpt-6-sol
+  kanban_decomposer:
+    provider: openai-codex
+    model: gpt-6-sol
+  profile_describer:
+    provider: openai-codex
+    model: gpt-6-sol
+  goal_judge:
+    provider: openai-codex
+    model: gpt-6-sol
+  group_router:
+    provider: openai-codex
+    model: gpt-6-sol
+  curator:
+    provider: openai-codex
+    model: gpt-6-sol
+  monitor:
+    provider: openai-codex
+    model: gpt-6-sol
+  background_review:
+    provider: openai-codex
+    model: gpt-6-sol
+  moa_reference:
+    provider: openai-codex
+    model: gpt-6-sol
+  moa_aggregator:
+    provider: openai-codex
+    model: gpt-6-sol
+platform_toolsets:
+  telegram:
+  - mail-reads
+  - mail-draft
+  - clarify
+  - session_search
+  - no_mcp
+  cron:
+  - mail-reads
+  - no_mcp
+  cli: []
+  api: []
+tools:
+  tool_search: false
+multiplex_profiles: false
+profile_routes: []
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+curator:
+  enabled: false
+kanban:
+  enabled: false
+  auto_decompose: false
+dashboard:
+  enabled: false
+api_server:
+  enabled: false
+display:
+  prompt_suggestions: false
+streaming:
+  enabled: false
+unauthorized_dm_behavior: ignore
+platforms:
+  telegram:
+    extra:
+      disable_link_previews: true
+      unauthorized_dm_behavior: ignore
+      dm_policy: allowlist
+      group_policy: disabled
+      rich_messages: false
+mcp_servers:
+  mailbroker:
+    url: http://mailbroker:8772/mcp
+    headers:
+      Authorization: Bearer ${MAILBROKER_TOKEN}
+    tools:
+      include:
+      - mail_search
+      - mail_get_message
+      - mail_get_thread
+      - mail_create_draft
+      - cal_list_events
+      - cal_get_event
+    connect_timeout: 5
+    timeout: 20
+    lazy: false
+    trust: full
+secrets:
+  command:
+    enabled: true
+    command: cat /opt/data/secrets/mailbroker.env
+    helper_timeout_seconds: 3
+command_allowlist: []
+approvals:
+  mode: smart
+  cron_mode: deny
+  single_query_mode: deny
+  unattended_mode: deny
+  deny:
+  - rm *
+  - rmdir *
+  - shred *
+  - mkfs*
+  - dd *
+  - git reset --hard*
+  - git clean *
+  - git push *--force*
+  - git *push*
+  - gh *pr merge*
+  - gh *pr * merge *
+  - gh *pr * merge
+  - gh *pr create*
+  - gh *pr * create *
+  - gh *pr * create
+  - gh *pr comment*
+  - gh *pr * comment *
+  - gh *pr * comment
+  - gh *pr review*
+  - gh *pr * review *
+  - gh *pr * review
+  - gh *pr close*
+  - gh *pr * close *
+  - gh *pr * close
+  - gh *pr edit*
+  - gh *pr * edit *
+  - gh *pr * edit
+  - gh *pr reopen*
+  - gh *pr * reopen *
+  - gh *pr * reopen
+  - gh *pr ready*
+  - gh *pr * ready *
+  - gh *pr * ready
+  - gh *pr lock*
+  - gh *pr * lock *
+  - gh *pr * lock
+  - gh *pr unlock*
+  - gh *pr * unlock *
+  - gh *pr * unlock
+  - gh *pr update-branch*
+  - gh *pr * update-branch *
+  - gh *pr * update-branch
+  - gh *issue create*
+  - gh *issue * create *
+  - gh *issue * create
+  - gh *issue comment*
+  - gh *issue * comment *
+  - gh *issue * comment
+  - gh *issue edit*
+  - gh *issue * edit *
+  - gh *issue * edit
+  - gh *issue close*
+  - gh *issue * close *
+  - gh *issue * close
+  - gh *issue reopen*
+  - gh *issue * reopen *
+  - gh *issue * reopen
+  - gh *issue delete*
+  - gh *issue * delete *
+  - gh *issue * delete
+  - gh *issue lock*
+  - gh *issue * lock *
+  - gh *issue * lock
+  - gh *issue unlock*
+  - gh *issue * unlock *
+  - gh *issue * unlock
+  - gh *issue pin*
+  - gh *issue * pin *
+  - gh *issue * pin
+  - gh *issue unpin*
+  - gh *issue * unpin *
+  - gh *issue * unpin
+  - gh *issue transfer*
+  - gh *issue * transfer *
+  - gh *issue * transfer
+  - gh *issue develop*
+  - gh *issue * develop *
+  - gh *issue * develop
+  - gh *repo create*
+  - gh *repo * create *
+  - gh *repo * create
+  - gh *repo delete*
+  - gh *repo * delete *
+  - gh *repo * delete
+  - gh *repo edit*
+  - gh *repo * edit *
+  - gh *repo * edit
+  - gh *repo fork*
+  - gh *repo * fork *
+  - gh *repo * fork
+  - gh *repo rename*
+  - gh *repo * rename *
+  - gh *repo * rename
+  - gh *repo archive*
+  - gh *repo * archive *
+  - gh *repo * archive
+  - gh *repo unarchive*
+  - gh *repo * unarchive *
+  - gh *repo * unarchive
+  - gh *repo sync*
+  - gh *repo * sync *
+  - gh *repo * sync
+  - gh *workflow run*
+  - gh *workflow * run *
+  - gh *workflow * run
+  - gh *workflow enable*
+  - gh *workflow * enable *
+  - gh *workflow * enable
+  - gh *workflow disable*
+  - gh *workflow * disable *
+  - gh *workflow * disable
+  - gh *gist create*
+  - gh *gist * create *
+  - gh *gist * create
+  - gh *gist edit*
+  - gh *gist * edit *
+  - gh *gist * edit
+  - gh *gist delete*
+  - gh *gist * delete *
+  - gh *gist * delete
+  - gh *gist rename*
+  - gh *gist * rename *
+  - gh *gist * rename
+  - gh *label create*
+  - gh *label * create *
+  - gh *label * create
+  - gh *label edit*
+  - gh *label * edit *
+  - gh *label * edit
+  - gh *label delete*
+  - gh *label * delete *
+  - gh *label * delete
+  - gh *label clone*
+  - gh *label * clone *
+  - gh *label * clone
+  - gh *variable set*
+  - gh *variable * set *
+  - gh *variable * set
+  - gh *variable delete*
+  - gh *variable * delete *
+  - gh *variable * delete
+  - gh *run rerun*
+  - gh *run * rerun *
+  - gh *run * rerun
+  - gh *run cancel*
+  - gh *run * cancel *
+  - gh *run * cancel
+  - gh *run delete*
+  - gh *run * delete *
+  - gh *run * delete
+  - gh *release *
+  - gh *secret *
+  - gh *repo deploy-key add*
+  - gh *repo deploy-key delete*
+  - gh *api *-X*POST*
+  - gh *api *-X*PUT*
+  - gh *api *-X*PATCH*
+  - gh *api *-X*DELETE*
+  - gh *api *--method*POST*
+  - gh *api *--method*PUT*
+  - gh *api *--method*PATCH*
+  - gh *api *--method*DELETE*
+  - gh *api -f*
+  - gh *api * -f*
+  - gh *api *--field*
+  - gh *api *--raw-field*
+  - gh *api *--input*
+  - curl -[dft]*
+  - curl -X POST*
+  - curl * -[dft]*
+  - curl * -X POST*
+  - curl -[a-z0-9#:][dft]*
+  - curl -[a-z0-9#:]X POST*
+  - curl * -[a-z0-9#:][dft]*
+  - curl * -[a-z0-9#:]X POST*
+  - curl -[a-z0-9#:][a-z0-9#:][dft]*
+  - curl -[a-z0-9#:][a-z0-9#:]X POST*
+  - curl * -[a-z0-9#:][a-z0-9#:][dft]*
+  - curl * -[a-z0-9#:][a-z0-9#:]X POST*
+  - curl -[a-z0-9#:][a-z0-9#:][a-z0-9#:][a-z0-9#:]*
+  - curl * -[a-z0-9#:][a-z0-9#:][a-z0-9#:][a-z0-9#:]*
+  - curl *--request*POST*
+  - curl *--data*
+  - curl *--json*
+  - curl *--form*
+  - curl *--upload-file*
+  - wget *--method*
+  - wget *--body-*
+  - wget *--post*
+  tools:
+    '*mail_search*': allow
+    '*mail_get_message*': allow
+    '*mail_get_thread*': allow
+    '*mail_create_draft*': allow
+    '*cal_list_events*': allow
+    '*cal_get_event*': allow
+    '*send*': deny
+    '*forward*': deny
+    '*reply_all*': deny
+    '*delete*': deny
+    '*trash*': deny
+    '*modify*': deny
+    '*label*': deny
+    '*spam*': deny
+    '*archive*': deny
+    '*draft*send*': deny
+    '*update_draft*': deny
+    '*event*create*': deny
+    '*event*update*': deny
+    '*event*delete*': deny
+    '*create_event*': deny
+    '*update_event*': deny
+    '*delete_event*': deny
+    '*respond*': deny
+    '*quick_add*': deny
+    '*insert*': deny
+    '*import*': deny
+    '*patch*': deny
+moa:
+  enabled: false
+  presets:
+    default:
+      reference_models: []
+      aggregator:
+        provider: openai-codex
+        model: gpt-6-sol

@@ -262,6 +262,28 @@ approvals:
     - 'wget *--body-*'
     - 'wget *--post*'
   tools:
+    # DUTH-303: defense in depth, no mailbox tools or credentials here.
+    '*forward*': deny
+    '*reply_all*': deny
+    '*delete*': deny
+    '*trash*': deny
+    '*modify*': deny
+    '*label*': deny
+    '*spam*': deny
+    '*archive*': deny
+    '*draft*send*': deny
+    '*update_draft*': deny
+    '*event*create*': deny
+    '*event*update*': deny
+    '*event*delete*': deny
+    '*create_event*': deny
+    '*update_event*': deny
+    '*delete_event*': deny
+    '*respond*': deny
+    '*quick_add*': deny
+    '*insert*': deny
+    '*import*': deny
+    '*patch*': deny
     '*send*': ask
     '*post*': ask
     '*push*': ask

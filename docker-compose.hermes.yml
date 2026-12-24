@@ -117,7 +117,55 @@ services:
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
 
+  mailbroker:
+    profiles: ["mail"]
+    build: ./apps/mailbroker
+    restart: unless-stopped
+    user: "${MAILBROKER_UID:-10701}:${MAILBROKER_UID:-10701}"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./data/mailbroker:/data
+    networks: [mail_internal, mailbroker_egress]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8772/health',timeout=20).read()"]
+      interval: 60s
+      timeout: 25s
+      retries: 2
+
+  hermes-mail:
+    profiles: ["mail"]
+    build:
+      context: ./config/hermes-mail
+      args:
+        HERMES_IMAGE: ${HERMES_IMAGE:-nousresearch/hermes-agent:v1.1.0}
+    image: lona/hermes-mail:local
+    init: true
+    restart: unless-stopped
+    user: "${HERMES_UID:-1000}:${HERMES_GID:-1000}"
+    command: gateway run
+    environment:
+      HERMES_HOME: /opt/data
+      MAIL_TELEGRAM_OWNER_ID: ${MAIL_TELEGRAM_OWNER_ID:-}
+      TELEGRAM_ALLOWED_USERS: ${MAIL_TELEGRAM_OWNER_ID:-}
+      TELEGRAM_GROUP_ALLOWED_CHATS: ""
+      TELEGRAM_ALLOW_ALL_USERS: "false"
+      GATEWAY_ALLOW_ALL_USERS: "false"
+      HERMES_DASHBOARD: "0"
+      API_SERVER_ENABLED: "false"
+    volumes:
+      - ./data/hermes-mail:/opt/data
+    networks: [mail_internal, hermes_mail_egress]
+    depends_on: [mailbroker]
+
 networks:
   default:
     driver_opts:
       com.docker.network.driver.mtu: "${DOCKER_MTU:-1200}"
+
+  mail_internal:
+    internal: true
+  mailbroker_egress: {}
+  hermes_mail_egress: {}
