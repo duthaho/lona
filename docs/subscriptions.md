@@ -76,7 +76,65 @@ Hermes runs its own **device-code** flow: it prints a code, you open `https://au
 ./deploy.sh hermes cli auth add openai-codex
 ```
 
-Then switch (`./deploy.sh hermes config`): `model.provider: openai-codex`, and pick the model with `./deploy.sh hermes cli model`. Tokens live in `data/hermes/auth.json`. If you already use Codex CLI locally, Hermes can optionally import `~/.codex/auth.json` — but a separate login is recommended.
+New deployments already select `openai-codex` / `gpt-6-sol`, the pinned
+Hermes v1.1.0 image's offline default. Existing installations apply the template
+with `./deploy.sh hermes sync` (backs up the live config), then
+`./deploy.sh hermes restart`. `./deploy.sh hermes cli model` lists the models
+available to your account; the offline default does not prove account access.
+Use ChatGPT Plus or Pro for this primary route. Quota is shared with your own
+Codex use. Until login, Hermes attempts the two free OpenRouter fallbacks;
+`OPENROUTER_API_KEY` must still be configured.
+
+In Telegram send a normal message, then `/usage` to check provider/model and
+subscription use. Do not share raw usage or auth output: redact account ids,
+email addresses and tokens. `./deploy.sh hermes doctor --quick` checks login
+offline and prints only a status. `NOLOGIN` includes the login command;
+`AUXLEAK` means a background task is not pinned to OpenRouter `:free`;
+`AUTHMODE` means the credential file is not a regular file with mode `0600`
+and owner `HERMES_UID`. A stopped container is `SKIP`, not proof of login.
+
+Re-login after expiry or revocation:
+
+```bash
+./deploy.sh hermes cli auth logout openai-codex
+./deploy.sh hermes cli auth add openai-codex
+./deploy.sh hermes restart
+```
+
+To stop using the subscription, run `./deploy.sh hermes cli auth logout openai-codex`.
+Also revoke the session in the provider's account security settings if the
+credential or a backup may have leaked; local logout alone does not revoke a
+copied token. Do not put device codes, OAuth tokens or refresh tokens in `.env`,
+chat, logs or an issue. Tokens live only in `data/hermes/auth.json` (git-ignored,
+`0600`, owned by the Hermes UID). Use a separate device login rather than copying
+your personal Codex CLI credential file.
+
+All 19 auxiliary tasks are explicitly pinned to free OpenRouter models; team
+profiles keep their free chain. Growth Brain reads only the OpenRouter routing
+entries (or its explicit `GROWTH_BRAIN_MODEL_<KIND>` overrides), never the Codex
+primary. Keep any overrides on free models if you want zero per-token spend.
+
+**Fallback privacy (R2):** on quota/auth/provider failure, chat content is sent
+to the configured OpenRouter free providers. They may log it or use it for
+training. Hermes handles fallback and recovery. A quota failure with reset
+metadata holds the primary until that reset; without reset metadata, repeated
+switch notices are an unresolved AC6 gap. This release does not claim one notice
+per window in that case. Auth failures need re-login rather than more quota.
+
+**Update and restore:** `./deploy.sh hermes update` snapshots data; if canary
+fails, rollback keeps the live `auth.json`, including refreshed credentials or
+an intentional logout, rather than restoring an older token. For a backup run
+`./deploy.sh hermes backup`. Archives have mode `0600` under `backups/` mode
+`0700` and grant access to the account: protect them like passwords.
+
+**Stop the old host before restoring a backup elsewhere.** Two hosts refreshing
+one token can invalidate each other. On the stopped test/new host, extract your
+chosen archive from the repo root (`tar xzf backups/hermes-<timestamp>.tar.gz`),
+set `HERMES_UID`/`HERMES_GID` for the new host and repair ownership and mode
+(`chmod 600 data/hermes/auth.json`) before `./deploy.sh hermes up`. Verify with
+doctor and a Telegram message plus `/usage`; file presence alone does not prove
+the login still works. Never attach an archive containing real credentials.
+See [DUTH-312 verification](verification/DUTH-312.md) for outstanding host checks.
 
 Opt-in power mode: `model.openai_runtime: codex_app_server` hands entire turns to Codex's own runtime ([docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/codex-app-server-runtime)).
 
@@ -93,6 +151,10 @@ Hermes has a native Claude OAuth (paste-the-code, headless-safe):
 ### Bonus: let Hermes *drive* Claude Code / Codex CLI as coding tools
 
 Independent of the main-model provider, Hermes ships bundled skills (`autonomous-ai-agents`) that delegate coding to the real CLIs via its terminal tool (`claude -p '…'`, `codex …`). The CLIs must be installed and logged in inside the container's environment — their own login, their own quota. Docs: [claude-code skill](https://hermes-agent.nousresearch.com/docs/user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-claude-code), [codex skill](https://hermes-agent.nousresearch.com/docs/user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-codex).
+
+Lona delegation remains off in DUTH-312: no CLI is installed or enabled here.
+DUTH-313 supplies an isolated `coder` sidecar and owner gating before enabling
+Claude Code on Claude Pro/Max. Do not install it alongside gateway credentials.
 
 ---
 

@@ -2,13 +2,14 @@
 # Edit that copy or run: ./deploy.sh hermes config
 
 model:
-  provider: openrouter
-  default: nvidia/nemotron-3-ultra-550b-a55b:free   # free; Gemini alt: provider: gemini + gemini-3.6-flash
+  provider: openai-codex
+  default: gpt-6-sol   # pinned image's offline Codex default; own device login
 
-# Failover on 429 / overload. Free by default ($0). If you have OpenRouter
-# credit, a cheap paid model here keeps the bot alive when the free daily cap
-# (50/day, 1,000 after a $10 top-up) is hit — e.g. model: openai/gpt-oss-120b
+# Failover on quota/auth/overload, including before the first Codex login.
+# Chat content then goes to these OpenRouter free providers (see subscriptions).
 fallback_providers:
+  - provider: openrouter
+    model: nvidia/nemotron-3-ultra-550b-a55b:free
   - provider: openrouter
     model: nvidia/nemotron-3.5-super-vl:free
 
@@ -36,12 +37,31 @@ auxiliary:
   free_only: true
   openrouter_model: nvidia/nemotron-3.5-lightning:free
   compression:
+    provider: openrouter
+    model: nvidia/nemotron-3.5-lightning:free
     max_concurrency: 2
     reasoning_effort: "low"
   title_generation:
+    provider: openrouter
+    model: nvidia/nemotron-3.5-lightning:free
     max_concurrency: 2
-  session_search:
-    max_concurrency: 2
+  vision: {provider: openrouter, model: 'nvidia/nemotron-3.5-super-vl:free'}
+  approval: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  review: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  mcp: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  memory_query_rewrite: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  tts_audio_tags: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  voice_chat: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  triage_specifier: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  kanban_decomposer: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  profile_describer: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  goal_judge: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  group_router: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  curator: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  monitor: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  background_review: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  moa_reference: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
+  moa_aggregator: {provider: openrouter, model: 'nvidia/nemotron-3.5-lightning:free'}
 
 # Tool groups the model may call (`hermes tools list`). Balanced set: keep
 # terminal (most skills need it), drop browser/desktop/image-video. Applies on /reset.

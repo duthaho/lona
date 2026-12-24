@@ -84,6 +84,7 @@ container_health()   { docker inspect --format '{{.State.Health.Status}}' "$1" 2
 make_backup() {
   [ -d "data/$PLATFORM" ] || return 0
   mkdir -p backups || { warn "Cannot create backups/ — no snapshot taken."; return 1; }
+  chmod 700 backups || return 1
   local f="backups/${PLATFORM}-$(date +%Y%m%d-%H%M%S)-preupdate.tar.gz" rc=0
   local paths=("data/$PLATFORM")
   if [ "$PLATFORM" = hermes ] && [ -d data/brain ]; then
@@ -122,6 +123,20 @@ restore_backup() { # archive
     warn "Data restore from $b failed — live data left untouched."
     rm -rf "$tmp"
     return 1
+  fi
+  # The gateway is stopped before restore. Keep the current OAuth state,
+  # including refreshed credentials or an intentional logout during canary.
+  # Never resurrect credentials from the pre-update snapshot.
+  if [ "$PLATFORM" = hermes ]; then
+    rm -f "$tmp/data/hermes/auth.json"
+    if [ -e data/hermes/auth.json ] || [ -L data/hermes/auth.json ]; then
+      if [ -L data/hermes/auth.json ] || [ ! -f data/hermes/auth.json ] \
+        || ! cp -p data/hermes/auth.json "$tmp/data/hermes/auth.json"; then
+        warn "Cannot preserve live OAuth state — data left untouched."
+        rm -rf "$tmp"
+        return 1
+      fi
+    fi
   fi
   rm -rf "data/$PLATFORM"
   mv "$tmp/data/$PLATFORM" "data/$PLATFORM"
@@ -201,7 +216,7 @@ notify() { # outcome old_id new_id
 
 rollback() { # ref old_id backup
   local ref="$1" old_id="$2" backup="$3"
-  dc stop >/dev/null 2>&1 || true
+  dc stop >/dev/null 2>&1 || { warn "Cannot stop gateway — rollback aborted."; return 1; }
   restore_backup "$backup" || return 1
   docker tag "$old_id" "$ref" || return 1
   dc up -d || return 1

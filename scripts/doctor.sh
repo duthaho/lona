@@ -43,8 +43,7 @@ done
 #   openrouter:<id>   probed via OpenRouter (listing + completion tiers)
 #   gemini:<id>       probed via Google AI Studio (completion only)
 # Grep-based and format-tolerant by design (configs are JSON5/YAML with
-# comments). Subscription primaries (openai/anthropic) are not the free
-# chain's concern and are skipped.
+# comments). Codex subscriptions get an offline OAuth probe before fallbacks.
 
 config_file() {
   case "$PLATFORM" in
@@ -97,6 +96,8 @@ import yaml
 
 config = yaml.safe_load(open(sys.argv[1])) or {}
 primary = config.get("model") or {}
+if primary.get("provider") == "openai-codex":
+    print("oauth:openai-codex")
 fallbacks = config.get("fallback_providers", config.get("fallback_model", [])) or []
 if isinstance(fallbacks, dict):
     fallbacks = [fallbacks]
@@ -153,6 +154,28 @@ status_by_code() { # http-code -> OK|LIMITED|DEAD|ERROR
     400|404) echo DEAD ;;
     *)       echo ERROR ;;   # 5xx, auth failures, curl timeout (000)
   esac
+}
+
+probe_oauth() {
+  # Capture everything: upstream auth status may include an account identity.
+  # Do not echo raw stdout/stderr, even on a failed command.
+  local output
+  if ! [ "$(docker inspect --format '{{.State.Status}}' lona-hermes 2>/dev/null)" = running ]; then
+    echo SKIP
+    return
+  fi
+  if output="$(docker compose -f docker-compose.yml -f docker-compose.hermes.yml \
+      --profile hermes exec -T hermes hermes auth status openai-codex 2>/dev/null)"; then
+    if printf '%s\n' "$output" | grep -qE '^openai-codex: logged in([ (]|$)'; then
+      echo OK
+    elif printf '%s\n' "$output" | grep -qE '^openai-codex: (logged out|expired|not logged in)'; then
+      echo NOLOGIN
+    else
+      echo ERROR
+    fi
+  else
+    echo ERROR
+  fi
 }
 
 # Retry a completion probe on ERROR only — the transient bucket (5xx, curl
@@ -232,6 +255,7 @@ EOF
     msg="✅ Lona doctor ($PLATFORM): model chain healthy again."
   else
     msg="⚠️ Lona doctor ($PLATFORM): model chain issue — ${issues:-degraded}· run: ./deploy.sh $PLATFORM doctor"
+    case "$results" in *NOLOGIN*) msg="$msg · login: ./deploy.sh hermes cli auth add openai-codex" ;; esac
   fi
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time "$HTTP_TIMEOUT" \
     -X POST "$TELEGRAM_API_BASE/bot$token/sendMessage" \
@@ -259,6 +283,11 @@ run_probe() {
     provider="${line%%:*}"
     id="${line#*:}"
     case "$provider" in
+      oauth)
+        status="$(probe_oauth)"
+        tier=oauth
+        [ "$status" != NOLOGIN ] || tier='not logged in; run: ./deploy.sh hermes cli auth add openai-codex'
+        ;;
       openrouter)
         # Listing tier first — a rotated id is DEAD, no quota spent on it.
         if [ "$LISTING_OK" = 1 ]; then
@@ -294,6 +323,14 @@ run_probe() {
   done <<EOF
 $chain
 EOF
+
+  if [ "$PLATFORM" = hermes ]; then
+    local checks uid
+    uid="$(env_val HERMES_UID)"
+    checks="$(python3 scripts/hermes_subscription.py "$(config_file)" "${uid:-$(id -u)}")"
+    [ -z "$checks" ] || results="$results$checks
+"
+  fi
 
   # Report + exit code [D6]
   local rc=0 first=1 summary report=""

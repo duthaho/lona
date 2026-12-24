@@ -587,6 +587,7 @@ except Exception as e:
     had_live=0; [ -f "$live_f" ] && had_live=1
     seed_config
     mkdir -p backups
+    chmod 700 backups
     ts="$(date +%Y%m%d-%H%M%S)"
     case "$PLATFORM" in
       hermes)
@@ -611,6 +612,10 @@ route_snapshot = {
     'gateway_routes': (live.get('gateway') or {}).get('profile_routes'),
 }
 merge(live, tmpl)
+# Deep merge cannot delete retired keys. Do not append the old routing chain
+# or leave the ignored session_search auxiliary block looking like a quota leak.
+live.pop('fallback_model', None)
+live.get('auxiliary', {}).pop('session_search', None)
 # Preserve live Telegram topic ownership; checked-in routes are empty by design.
 if route_snapshot['profile_routes']:
     live['profile_routes'] = route_snapshot['profile_routes']
@@ -666,6 +671,7 @@ PY
   backup)
     [ "$PLATFORM" != multica ] || die "Multica backup is unsupported: PostgreSQL and upload volumes are not backed up by this command."
     mkdir -p backups
+    chmod 700 backups
     f="backups/${PLATFORM}-$(date +%Y%m%d-%H%M%S).tar.gz"
     paths=("data/$PLATFORM")
     [ "$PLATFORM" = hermes ] && [ -d data/cohub ] && paths+=("data/cohub")

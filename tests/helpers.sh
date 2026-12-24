@@ -79,6 +79,14 @@ case "${1:-}" in
       pull) [ -f "$S/pull_id" ] && cp "$S/pull_id" "$S/tag_id" || true ;;
       up)
         [ -f "$S/tag_id" ] && cp "$S/tag_id" "$S/container_image" || true
+        if [ -f "$S/refreshed_auth" ]; then
+          cp "$S/refreshed_auth" data/hermes/auth.json
+          chmod 600 data/hermes/auth.json
+          rm "$S/refreshed_auth"
+        fi
+        if [ -f "$S/logout_on_up" ]; then
+          rm -f data/hermes/auth.json "$S/logout_on_up"
+        fi
         if [ -f "$S/corrupt_on_up" ] && [ -n "$(get profile)" ]; then
           echo corrupted > "data/$(get profile)/state.txt" 2>/dev/null || true
           rm -f "$S/corrupt_on_up"
