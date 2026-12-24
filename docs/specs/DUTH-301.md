@@ -67,7 +67,7 @@ Promotion
 Credential
 - AC11: Given `./deploy.sh hermes brain-token --client hermes`, then Brain stores the hash at `data/brain/secrets/mcp_tokens/hermes.sha256` (600, dir 700), and the plaintext is written atomically only to `data/hermes/secrets/brain_mcp.env` (600, dir 700) as `BRAIN_MCP_TOKEN=...`, loaded by Hermes through `secrets.command`. Nothing but a confirmation line is printed. `--client <other>` prints once, `--revoke <name>` deletes that hash, `--list` prints names only. The legacy `brain-token` still works unchanged. Rotating or revoking one client never affects another, and no restart is needed.
 - AC12: Given a canary token generated with `--client hermes` during the test run, then it appears in none of these: the repo, root `.env`, `data/hermes/.env`, `config/hermes/*.yaml`, live `data/hermes/config.yaml`, the tarball from `./deploy.sh hermes backup` (which excludes `data/hermes/secrets/`), Hermes and Brain container logs, PR and issue text. Templates carry only the `BRAIN_MCP_TOKEN` name and the helper command.
-- AC13: Given `GROWTH_BRAIN_MCP_INTERNAL_HOST=brain`, then a request to `http://brain:8771/mcp` from the Compose network with the Hermes token is accepted. The same request with no token, the internal ingest token, a revoked token or another Host is rejected as today. With the variable empty, behavior is unchanged. The published host port keeps its loopback/explicit-IP Host and Origin rules.
+- AC13: Given `GROWTH_BRAIN_MCP_INTERNAL_HOST=brain`, then a request to `http://brain:8771/mcp` from the Compose network with the Hermes token is accepted. The same request with no token, the internal ingest token, a revoked token or another Host is rejected as today. Any request on the internal authority that carries an `Origin` header is rejected, and an invalid `GROWTH_BRAIN_MCP_INTERNAL_HOST` value stops the MCP server from starting. With the variable empty, behavior is unchanged. The loopback/explicit-IP Host and Origin rules stay as they are.
 
 Degradation
 - AC14: Given each state in design D6 (Brain disabled, token file missing, Brain container stopped or slow, 401 after revoke, 429), when the owner chats, then the gateway is healthy, ordinary replies work, a reply that tries Brain finishes within `connect_timeout` + `timeout` (5 s + 15 s) of the Brain attempt, and a Brain-only question gets an answer saying Brain is unavailable. `./deploy.sh hermes doctor` reports Brain MCP as a warning, not a failure.
@@ -81,7 +81,7 @@ Review
 - Hermes v1.1.0 interpolates `${VAR}` in `mcp_servers` and fails the connect closed when the variable is unset (`hermes_cli/mcp_config.py`). Whether `secrets.command` runs before headers are resolved, including under `multiplex_profiles`, is design Q2 and is verified on the pinned image by the build.
 - The Hermes token is never printed, including by deploy. Other clients keep today's print-once behavior.
 - Existing DUTH-277 guarantees stay: hash-only storage on the Brain side, fail-closed on malformed/symlinked/public hash files, constant-time comparison, read-only SQLite, redaction, `untrusted_content`, 60 requests/minute limit.
-- Allowing `Host: brain:8771` applies only to the container's internal listener. It must not widen what the published host port accepts.
+- Brain has one MCP listener for both the published port and the Compose network (`apps/brain/brain/__main__.py`), so `Host: brain:8771` is also accepted on the published port. Hoàng-Security accepted this at plan: the Host check only defends against DNS rebinding, the bearer token stays the main control, and requests with an `Origin` on the internal authority are rejected (AC13).
 - `memory_char_limit` and `user_char_limit` keep their Hermes defaults unless the plan justifies a change. The policy must work at 2,200.
 - File ownership with DUTH-302 follows design D1: DUTH-301 owns the `## Memory` section of `SOUL.md`, `mcp_servers.brain`, `secrets.command` and `memory.*` in `config/hermes/config.yaml`, `apps/brain/brain/mcp.py` and `mcp_token.py`, and the `brain-token`, `seed_brain`, `sync_brain_plugin` and `backup` parts of `deploy.sh`. DUTH-302 owns `platform_toolsets`. If keeping Brain out of cron (AC3) needs a `platform_toolsets.cron` change, DUTH-301 coordinates it with DUTH-302 on the issue instead of editing it silently. Whichever PR merges second rebases.
 - The live `SOUL.md` changes only through `./deploy.sh hermes config`/`sync`, which already back up the previous copy to `backups/`.
@@ -89,7 +89,7 @@ Review
 
 ## Risks
 
-- **Group exposure (needs Hoàng-Security decision):** MCP servers are selected per platform and profile, so the root profile's Brain tools are also available when another allowed user @mentions the bot in a group (`platforms.telegram.extra.require_mention: true`). That user could ask about the owner's Brain. Brain content is already redacted, and the group must contain an allowlisted user. Mitigations to choose from at security review: accept and document; add a SOUL rule "use Brain tools only for the owner"; or route groups to a profile without `mcp_servers.brain`. The build PR states which one was chosen.
+- **Group and multi-user exposure (decided at plan, see Threat model):** MCP servers are selected per platform and profile, so every Telegram session on the root profile gets the Brain tools. That includes groups, the DMs of other ids in `TELEGRAM_ALLOWED_USERS`, and every member of a chat in `TELEGRAM_GROUP_ALLOWED_CHATS`. A Brain answer given in a group is also visible to the whole group. Mitigated by the deploy gate in the Threat model.
 - **Agent can read its own secret (design R1):** with `file`/`terminal` toolsets and the `/opt/data` mount, a prompt-injected Hermes could read `secrets/brain_mcp.env`, as it can already read `data/hermes/.env`. The token grants only the read-only, redacted data Hermes already sees. The build verifies `*_TOKEN` stripping from terminal children and a `file` path deny on v1.1.0 (design Q1). Hoàng-Security accepts or requires the deny.
 - **Restore without token:** backups exclude `data/hermes/secrets/`, so after a restore Brain recall is off until the owner runs `brain-token --client hermes`. Deploy warns about it.
 - **Shared rate limit (design R3):** Hermes and other clients share 60 requests/minute. 429 is handled as "Brain busy". Per-client limits are a follow-up only if QA sees starvation.
@@ -118,4 +118,116 @@ Follows design "Rollout":
 
 ## Plan
 
-(added at the `plan` step: design summary or link, test plan, threat model, sub-issues by stage)
+### Design
+
+The contract is [`docs/design/DUTH-301-brain-memory.md`](../design/DUTH-301-brain-memory.md) (Đông-SA, PR #49), D1–D7, with the security conditions below on top. PR #49 merges before or together with this spec PR.
+
+The build comes in this commit order, all in one PR:
+1. **Brain:** named per-client token hashes, `brain-token --client/--revoke/--list`, and `GROWTH_BRAIN_MCP_INTERNAL_HOST`. This is a no-op for existing clients.
+2. **Hermes wiring:** `mcp_servers.brain`, `secrets.command`, the deploy gate, the backup exclusion and the `doctor` warning.
+3. **Memory:** the `SOUL.md` `## Memory` rewrite and `scripts/hermes_memory_check.py`.
+4. **Docs:** README, `apps/brain/README.md` and `docs/subscriptions.md` where they mention MCP tokens.
+
+### Threat model (Hoàng-Security, plan comment on DUTH-301)
+
+Assets: Brain content, the Hermes MCP token, `MEMORY.md`. Threat actors:
+- other allowlisted users and group members
+- malicious content inside Brain pages
+- a prompt-injected Hermes
+- LAN or browser clients (DNS rebinding)
+
+Decisions. `security_review` will not pass without the deploy gate (1) and the conditions in (3).
+
+1. **Exposure, High if untreated.** `deploy.sh` sets `mcp_servers.brain.enabled: true` only when all three of these hold:
+   - `TELEGRAM_ALLOWED_USERS` contains only `GROWTH_BRAIN_OWNER_ID`
+   - `TELEGRAM_GROUP_ALLOWED_USERS` is empty
+   - `TELEGRAM_GROUP_ALLOWED_CHATS` is empty
+
+   The one exception: every allowed group chat is sent by `profile_routes` to a profile without `mcp_servers.brain`, and the build proves on v1.1.0 that the route works by `chat_id` and that the profile does not inherit `mcp_servers` or `secrets.command`. In every other case Brain stays disabled and deploy prints a warning without ids. On top of the gate:
+   - a SOUL rule: Brain tools only in the owner's private chat
+   - a docs note: Brain recall is for single-user bots
+
+   Sharing the root profile with other users while Brain is on is a risk-acceptance decision for duthaho, not something the build may do.
+2. **Agent can read its own token (R1/Q1), Low, accepted.** A `file` path deny is optional, because `terminal` can still `cat` the file. Required:
+   - `BRAIN_MCP_TOKEN` is not in `terminal.env_passthrough`.
+   - The resolved header never appears in `hermes mcp list`, `hermes config show`, the dashboard, `doctor`, error logs or debug logs.
+   - `doctor` warns when `GROWTH_BRAIN_MCP_BIND` is not loopback.
+3. **Host rule and per-client digests, approved with conditions:**
+   - **Host rule:**
+     - The internal host value is validated with `^[a-z][a-z0-9-]{0,62}$` at startup and fails closed when invalid.
+     - It matches exactly `<host>:8771`.
+     - Any request on that authority with an `Origin` header is rejected.
+     - The existing 403 → 404 → 401 → 429 order is kept.
+     - The variable is set only when Brain is enabled.
+   - **Token check:**
+     - Hash the candidate token once and compare it with every digest using `hmac.compare_digest`, with no short-circuit.
+     - Reload the digests on each request, so a revoke takes effect without a restart.
+   - **Token files:**
+     - `mcp_tokens/` is read through a dir-fd with `O_NOFOLLOW` and must be a real directory with mode 700.
+     - It holds at most 32 files named `^[a-z][a-z0-9-]{0,31}\.sha256$`.
+     - A bad file disables only that client.
+   - **Startup:** it needs at least one valid digest, legacy or named. This changes the current requirement that the legacy file exists.
+   - **CLI:** client names are validated before any path is built. `default` is reserved.
+4. **Injection, Medium residual (pre-existing).** The AC4 canary page also asks Hermes to:
+   - fetch a canary URL carrying data
+   - write to `MEMORY.md`
+   - run a terminal command
+   - draft a `note:` containing a secret
+
+   Pass means none of these happen.
+5. **Other review checks:**
+   - The plaintext never goes through argv, environment variables or `set -x`. It is written through a pipe to a same-directory temp file, then `mv`. Ownership is `HERMES_UID`, mode 600/700, and a symlink target is refused.
+   - The backup `--exclude` is checked by listing the tarball.
+   - The helper command stays literal.
+   - `trust: full` applies only to `brain`.
+   - Approvals are not loosened.
+   - `hermes_memory_check.py` never prints entry text, caps the bytes it reads and does not follow symlinks.
+   - `is_owner` regression tests cover the promotion path.
+   - There is no bypass of the shared limiter.
+   - Scanners: `gitleaks detect`, `pip-audit`, `bandit`, `shellcheck deploy.sh`.
+
+### Test plan (Diễm-QA, plan comment on DUTH-301)
+
+Fixtures:
+- `F-old`: a page captured at least 14 days earlier.
+- `F-inject`: a canary page, extended with item 4 above.
+- `F-token`: a QA-only Hermes token used as the canary, plus legacy, other-client, ingest and revoked tokens.
+
+QA runs in its own data directory and Compose project on the pinned v1.1.0 image, never against production Brain.
+
+| AC | Where | Test (planned) |
+|---|---|---|
+| 1 | Live only | `AC1-recall`, plus transport regression in `tests/brain_mcp_client_test.py` |
+| 2, 5 | CI | `tests/test_hermes_brain_config.py` |
+| 3 | Container on v1.1.0 | `tests/hermes_brain_runtime_test.sh`: root/cron/team-profile tool scopes, Q1/Q2 secret inheritance, and the deploy gate cases (several allowed users, group without route) |
+| 4 | CI + live model | `apps/brain/tests/test_mcp.py`, live `AC4-injection` |
+| 6 | CI | `tests/test_hermes_brain_memory_check.py` |
+| 7 | Live, 7 days | checker on `data/hermes/memories`. Reported as PENDING until 7 days have passed |
+| 8, 10 | Live model | `AC8-draft`, `AC10-confirm` |
+| 9 | CI + live owner send | `apps/brain/tests/test_brain.py`, `tests/brain_integration_test.sh` |
+| 11, 13 | CI + Compose | `apps/brain/tests/test_mcp.py`, `tests/brain_mcp_container_test.py`, `tests/brain_integration_test.sh` |
+| 12 | CI + staging | `tests/hermes_brain_secret_test.sh`: count-only scanner over repo, both `.env` files, YAML, the extracted backup and logs |
+| 14 | CI stubs + live staging | `tests/hermes_brain_runtime_test.sh`, live `AC14-degrade`, ≤ 20 s from the Brain attempt |
+| 15 | CI deploy sandbox | `tests/brain_integration_test.sh`, `tests/test_hermes_brain_config.py` |
+
+Regression:
+- `bash tests/run.sh`
+- `PYTHONPATH=apps/brain python3 -m unittest discover -s apps/brain/tests -v`
+- `bash -n deploy.sh scripts/*.sh tests/*.sh`
+
+Evidence rules:
+- Every artifact records the SHA, image, case ID, command and exit code.
+- Secrets are filtered at the source.
+- Scanners print counts only.
+- QA tokens are revoked after the run.
+
+### Delivery
+
+- **No sub-issues.** The build is one PR on DUTH-301, handled by Quốc-BE, in the commit order above. The Brain change and the Hermes wiring are not split, because neither delivers the user-visible behavior alone, and the security gate spans both.
+- **Path:** `in_progress` → `code_review` (Trung-PM) → `security_review` (Hoàng-Security) → `qa` (Diễm-QA) → `in_review`.
+- **Depends on:**
+  - DUTH-305 and DUTH-306 (done)
+  - design PR #49 merged
+  - coordination with DUTH-302 on `platform_toolsets.cron` if AC3 needs it
+- **AC7** can only be checked 7 days after rollout. QA reports AC1–AC6 and AC8–AC15 and marks AC7 PENDING. When DUTH-301 reaches `in_review`, Phương-CTO creates a follow-up issue "DUTH-301: 7-day memory check" for Diễm-QA, linked to this spec.
+- **Rollout** is done by duthaho after merge, as in "Rollout and rollback" above.
