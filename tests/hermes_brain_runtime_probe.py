@@ -28,7 +28,28 @@ def main():
         secret = root / "secrets/brain_mcp.env"
         secret.write_text("BRAIN_MCP_TOKEN=" + token + "\n")
         secret.chmod(0o600)
-        cfg = yaml.safe_load(Path("/fixture/config/hermes/config.yaml").read_text())
+        guard_spec = importlib.util.spec_from_file_location(
+            "brain_guard", "/fixture/scripts/hermes_brain.py"
+        )
+        guard = importlib.util.module_from_spec(guard_spec)
+        guard_spec.loader.exec_module(guard)
+        access_env = {
+            "GROWTH_BRAIN_ENABLED": "true",
+            "GROWTH_BRAIN_OWNER_ID": "1001",
+            "TELEGRAM_ALLOWED_USERS": "1001",
+        }
+        (root / "config.yaml").write_bytes(
+            Path("/fixture/config/hermes/config.yaml").read_bytes()
+        )
+        guard.sync(root, access_env)
+        cfg = yaml.safe_load((root / "config.yaml").read_text())
+        from gateway.config import GatewayConfig, Platform
+
+        assert (
+            GatewayConfig.from_dict(cfg).get_unauthorized_dm_behavior(Platform.TELEGRAM)
+            == "ignore"
+        )
+        print("Telegram unauthorized DM policy: ignore_supported=true")
         cfg["secrets"] = {
             "command": {
                 "enabled": True,
@@ -105,6 +126,38 @@ def main():
                 reset_secret_scope(scope)
                 reset_hermes_home_override(override)
         set_multiplex_active(False)
+        # Approve a fixture user through the real native pairing flow. It writes
+        # both the grant store and the private dotenv allowlist; both must gate recall.
+        from gateway.pairing import PairingStore
+
+        previous_users = os.environ.get("TELEGRAM_ALLOWED_USERS")
+        os.environ["TELEGRAM_ALLOWED_USERS"] = "1001"
+        (root / ".env").write_text("TELEGRAM_ALLOWED_USERS=1001\n")
+        try:
+            store = PairingStore()
+            code = store.generate_code("telegram", "2002", "fixture-peer")
+            assert code is not None
+            assert store.approve_code("telegram", code) is not None
+            assert store.is_approved("telegram", "2002")
+            assert guard.exposure_reason(access_env, root) is not None
+            # Still blocked by the store if the mirrored allowlist is owner-only.
+            (root / ".env").write_text("TELEGRAM_ALLOWED_USERS=1001\n")
+            assert guard.exposure_reason(access_env, root) is not None
+            guard.sync(root, access_env)
+            assert not yaml.safe_load((root / "config.yaml").read_text())[
+                "mcp_servers"
+            ]["brain"]["enabled"]
+            assert store.revoke("telegram", "2002")
+            assert guard.exposure_reason(access_env, root) is None
+            print(
+                "Native pairing flow: approved_peer_disables_recall=true revoke_recovers_owner_gate=true"
+            )
+        finally:
+            if previous_users is None:
+                os.environ.pop("TELEGRAM_ALLOWED_USERS", None)
+            else:
+                os.environ["TELEGRAM_ALLOWED_USERS"] = previous_users
+            (root / "config.yaml").write_text(yaml.safe_dump(cfg))
         assert "brain" in _get_platform_tools(cfg, "telegram")
         cron = _get_platform_tools(cfg, "cron")
         from cron.scheduler import _resolve_cron_enabled_toolsets

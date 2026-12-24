@@ -36,8 +36,8 @@ override is installed. The upstream report is drafted using fake values at
 | Command | Actual result |
 | --- | --- |
 | `TMPDIR="$(cd ../test-tmp && pwd)" PATH="$PWD/.venv/bin:$PATH" bash tests/run.sh` | 26 shell suites pass, 0 fail |
-| `PYTHONPATH=apps/brain .venv/bin/python -m unittest discover -s apps/brain/tests -v` | 154 pass |
-| `.venv/bin/python -m unittest discover -s tests -p 'test_hermes_brain_*.py' -q` | 14 pass (also selected by shell wrappers) |
+| `PYTHONPATH=apps/brain .venv/bin/python -m unittest discover -s apps/brain/tests -v` | 155 pass |
+| `.venv/bin/python -m unittest discover -s tests -p 'test_hermes_brain_*.py' -q` | 18 pass (also selected by shell wrappers) |
 | `bash scripts/verify_hermes_brain.sh` | Pass on stock v1.1.0: unauth 401; round-trip placeholder preserved; YAML/config-backup/tar canary hits 0; HTTP error/debug logs 0 |
 | `docker build -t lona-brain-duth301-543d0761 -f apps/brain/Dockerfile .` | Pass |
 | `PYTHONPATH=apps/brain .venv/bin/python tests/brain_mcp_container_test.py lona-brain-duth301-543d0761` | Pass; exact test container removed; image tag then removed |
@@ -120,3 +120,39 @@ Doctor's empty-chain branch intentionally continues health/subscription/Brain
 checks instead of returning success early. It retains the no-model explanation;
 health issues can now affect its exit status in that branch. The PR description
 records this behavior change for subscription-only configurations.
+
+## Security-review follow-up: persisted Telegram grants
+
+The gate now reads the root allowlists, `data/hermes/.env`, and both current and
+legacy `telegram-approved.json` stores. Any non-owner grant, unreadable file,
+invalid encoding/JSON, oversized content, symlink or non-regular state disables
+recall at sync. Optional missing stores are allowed. Warnings omit ids and
+contents. Quoted/exported dotenv values and malformed multiline values are
+covered; unsupported access syntax fails closed.
+
+The new persisted-allowlist regression fails on pre-fix `a627792` and passes with
+the guard. Host tests also cover owner-only stores, both layouts and recovery.
+Shell deploy regressions confirm saved `brain.enabled: false`; doctor regressions
+simulate a grant after enabling recall and assert rc=1, `telegram=BRAINEXPOSE`,
+stateful Telegram notification and no private fixture contents in output.
+Doctor detects changes without rewriting owner grants; owner revocation and sync
+are still required. Detection is bounded by the installed doctor's schedule.
+
+The stock-image probe was re-run for this security follow-up with no network.
+Real `PairingStore.generate_code` / `approve_code` grants a private fake peer:
+`exposure_reason` rejects both the updated dotenv and the remaining store after
+resetting dotenv, and sync disables Brain. Native revocation recovers the gate.
+`GatewayConfig.get_unauthorized_dm_behavior(Platform.TELEGRAM)` confirms the sync
+key resolves to `ignore` on v1.1.0. Existing Q1/Q2, cron, dashboard round-trip,
+unauthenticated 401 and zero-canary disk/backup/debug assertions still pass.
+
+The unsafe legacy-token regression verifies a valid named credential continues
+to work while logging only `Brain MCP unsafe token file: default`. No token value
+is logged. Runs API/Cohub's accepted Low boundary and the future webhook
+`no_mcp` requirement are recorded in spec Risks. Dependencies are unchanged.
+The current follow-up re-ran 155 Brain tests, 18 host Hermes Brain tests, the full
+shell suite and focused Ruff, shell syntax, shellcheck and Bandit checks; final
+results are listed above. A directory scan has only the pre-existing empty
+`GROWTH_BRAIN_GITHUB_TOKEN=` example at `.env.example:81` flagged as a false
+positive; the final PR commit scan is separately checked. Earlier Docker build/container auth checks remain
+prior evidence for unchanged request-serving behavior.

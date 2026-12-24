@@ -53,6 +53,44 @@ assert yaml.safe_load(Path('data/hermes/config.yaml').read_text())['mcp_servers'
 assert 'GROWTH_BRAIN_MCP_INTERNAL_HOST=brain' in Path('.env').read_text()
 PYQUOTE
 done
+# Existing pairing stores and private dotenv grants override safe root allowlists.
+for relative in platforms/pairing/telegram-approved.json pairing/telegram-approved.json; do
+  mkdir -p "data/hermes/$(dirname "$relative")"
+  printf '{"2222": {"user_name": "PRIVATE-ACCESS-CANARY"}}' > "data/hermes/$relative"
+  bash ./deploy.sh hermes sync >> deploy.log 2>&1
+  python3 - <<'PAIRING'
+import yaml
+from pathlib import Path
+config = yaml.safe_load(Path('data/hermes/config.yaml').read_text())
+assert config['mcp_servers']['brain']['enabled'] is False
+assert config['platforms']['telegram']['extra']['unauthorized_dm_behavior'] == 'ignore'
+PAIRING
+  rm "data/hermes/$relative"
+done
+printf 'TELEGRAM_ALLOWED_USERS=1111,2222\n' > data/hermes/.env
+bash ./deploy.sh hermes sync >> deploy.log 2>&1
+python3 - <<'LOCAL'
+import yaml
+from pathlib import Path
+assert yaml.safe_load(Path('data/hermes/config.yaml').read_text())['mcp_servers']['brain']['enabled'] is False
+LOCAL
+: > data/hermes/.env
+printf '{}' > data/hermes/pairing/telegram-approved.json
+chmod 000 data/hermes/pairing/telegram-approved.json
+bash ./deploy.sh hermes sync >> deploy.log 2>&1
+python3 - <<'UNREADABLE'
+import yaml
+from pathlib import Path
+assert yaml.safe_load(Path('data/hermes/config.yaml').read_text())['mcp_servers']['brain']['enabled'] is False
+UNREADABLE
+chmod 600 data/hermes/pairing/telegram-approved.json
+rm data/hermes/pairing/telegram-approved.json
+bash ./deploy.sh hermes config >> deploy.log 2>&1
+python3 - <<'RECOVER'
+import yaml
+from pathlib import Path
+assert yaml.safe_load(Path('data/hermes/config.yaml').read_text())['mcp_servers']['brain']['enabled'] is True
+RECOVER
 # Exact opt-in: all action paths overwrite an old enabled:true after template merge.
 for flag in false TRUE 1 ''; do
   sed -i "s/^GROWTH_BRAIN_ENABLED=.*/GROWTH_BRAIN_ENABLED=$flag/" .env

@@ -80,6 +80,20 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(OSError):
             generate(self.root, "hermes")
 
+    def test_bad_legacy_digest_logs_name_while_named_client_stays_valid(self):
+        token = generate(self.root, "hermes")
+        legacy = self.root / "secrets/mcp_token.sha256"
+        legacy.chmod(0o644)
+        with self.assertLogs("brain.mcp_token", level="WARNING") as logs:
+            self.assertEqual(self.request(token=token)[0], 200)
+        self.assertEqual(
+            logs.output,
+            ["WARNING:brain.mcp_token:Brain MCP unsafe token file: default"],
+        )
+        self.assertTrue(
+            all(token not in line and self.token not in line for line in logs.output)
+        )
+
     def test_internal_authority_origin_and_gate_order(self):
         self.assertEqual(validate_internal_host("brain"), "brain")
         # Existing fixture owns its cleanup, so use a separate listener.

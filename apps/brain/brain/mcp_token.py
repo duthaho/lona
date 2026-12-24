@@ -163,6 +163,8 @@ def load_digests(root):
         pass
     except (OSError, ValueError):
         LOG.warning("Brain MCP unsafe token directory")
+    if legacy_error is not None and not isinstance(legacy_error, FileNotFoundError):
+        LOG.warning("Brain MCP unsafe token file: default")
     if not result:
         raise legacy_error or ValueError("missing_mcp_token_hash")
     return result

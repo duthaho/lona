@@ -147,3 +147,85 @@ class ConfigTests(unittest.TestCase):
             env = brain.env_values(env_path)
             config, _ = self.reconcile(env)
             self.assertEqual(config["mcp_servers"]["brain"]["enabled"], expected)
+
+    def assert_exposed(self):
+        config, warnings = self.reconcile(self.env)
+        self.assertFalse(config["mcp_servers"]["brain"]["enabled"])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            brain.doctor(self.home, self.env)
+        self.assertEqual(stdout.getvalue(), "BRAINEXPOSE|telegram|access\n")
+        for value in ["1001", "2002", "PRIVATE-CANARY"]:
+            self.assertNotIn(value, warnings + stdout.getvalue() + stderr.getvalue())
+
+    def test_pairing_grants_in_either_layout_disable_recall(self):
+        import json
+
+        for relative in brain.PAIRING_PATHS:
+            path = self.home / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"1001": {"user_name": "owner"}}))
+            config, _ = self.reconcile(self.env)
+            self.assertTrue(config["mcp_servers"]["brain"]["enabled"])
+            path.write_text(
+                json.dumps({"1001": {}, "2002": {"user_name": "PRIVATE-CANARY"}})
+            )
+            self.assert_exposed()
+            path.unlink()
+
+    def test_persisted_allowlists_disable_recall(self):
+        path = self.home / ".env"
+        path.write_text(
+            'TELEGRAM_ALLOWED_USERS="1001" # owner\nGITHUB_TOKEN=PRIVATE-CANARY\n'
+        )
+        config, _ = self.reconcile(self.env)
+        self.assertTrue(config["mcp_servers"]["brain"]["enabled"])
+        for line in [
+            "TELEGRAM_ALLOWED_USERS=1001,2002",
+            'export TELEGRAM_ALLOWED_USERS="1001,2002"',
+            "TELEGRAM_ALLOWED_USERS=1001,#comment,2002",
+            "TELEGRAM_GROUP_ALLOWED_USERS=1001",
+            "TELEGRAM_GROUP_ALLOWED_CHATS=-2002",
+            'TELEGRAM_ALLOWED_USERS="1001,\n2002"',
+        ]:
+            path.write_text(line + "\n")
+            self.assert_exposed()
+
+    def test_unreadable_corrupt_oversized_or_linked_access_state_is_closed(self):
+        for relative in [".env", *brain.PAIRING_PATHS]:
+            path = self.home / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for contents in [b"\xff", b"x" * (brain.MAX_ACCESS_BYTES + 1)]:
+                path.write_bytes(contents)
+                self.assert_exposed()
+            path.write_text("" if relative == ".env" else "{}")
+            path.chmod(0)
+            try:
+                self.assert_exposed()
+            finally:
+                path.chmod(0o600)
+            path.unlink()
+            target = self.home / "private-state"
+            target.write_text("PRIVATE-CANARY")
+            path.symlink_to(target)
+            self.assert_exposed()
+            path.unlink()
+            path.mkdir()
+            self.assert_exposed()
+            path.rmdir()
+        path = self.home / brain.PAIRING_PATHS[0]
+        for malformed in ["[]", "{broken", '{"1001": "invalid"}']:
+            path.write_text(malformed)
+            self.assert_exposed()
+        path.unlink()
+        pairing_dir = path.parent
+        pairing_dir.rmdir()
+        pairing_dir.symlink_to(self.home / "missing-pairing", target_is_directory=True)
+        self.assert_exposed()
+
+    def test_ignore_pairing_is_set_when_brain_enabled(self):
+        config, _ = self.reconcile(self.env)
+        self.assertEqual(
+            config["platforms"]["telegram"]["extra"]["unauthorized_dm_behavior"],
+            "ignore",
+        )

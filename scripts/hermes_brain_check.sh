@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Brain availability is warning-only; cron exposure participates in doctor notify/rc.
+# Availability is warning-only; cron and Telegram exposure affect doctor notify/rc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 env_val() {
@@ -17,7 +17,15 @@ env_val() {
   esac
   printf '%s\n' "$value"
 }
-python3 scripts/hermes_brain.py doctor || true
+access_result="$(python3 scripts/hermes_brain.py doctor)" || access_result='BRAINEXPOSE|telegram|access'
+if [ -n "$access_result" ]; then
+  if [ "${1:-}" = --warn ]; then
+    echo 'WARN Brain Telegram access exposure or unreadable access state; run ./deploy.sh hermes doctor' >&2
+  else
+    # Only this static record can leave the access check; never echo its input.
+    echo 'BRAINEXPOSE|telegram|access'
+  fi
+fi
 [ "$(env_val GROWTH_BRAIN_ENABLED)" = true ] || exit 0
 if ! "${CRONTAB_CMD:-crontab}" -l 2>/dev/null | grep -Fq '# lona-doctor-hermes'; then
   echo 'WARN Brain recall enabled without scheduled doctor; run ./deploy.sh hermes doctor install' >&2
